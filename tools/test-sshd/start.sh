@@ -19,6 +19,10 @@ PORT=${2:?usage: start.sh DIR PORT}
 SSHD=${CLACK_SSHD:-/usr/sbin/sshd}
 
 [ -x "$SSHD" ] || { echo "no sshd at $SSHD" >&2; exit 2; }
+SFTP_SERVER=${CLACK_SFTP_SERVER:-}
+for candidate in /usr/libexec/sftp-server /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server; do
+    [ -n "$SFTP_SERVER" ] || { [ -x "$candidate" ] && SFTP_SERVER=$candidate; }
+done
 mkdir -p "$DIR"
 chmod 700 "$DIR"
 DIR=$(cd "$DIR" && pwd -P)
@@ -38,6 +42,8 @@ UsePAM no
 StrictModes no
 PubkeyAuthentication yes
 PasswordAuthentication no
+AcceptEnv LANG LC_*
+${SFTP_SERVER:+Subsystem sftp $SFTP_SERVER}
 KbdInteractiveAuthentication no
 PerSourcePenalties no
 MaxStartups 50
