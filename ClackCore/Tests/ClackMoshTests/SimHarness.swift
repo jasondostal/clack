@@ -227,7 +227,7 @@ final class SimHarness {
     /// A new process continues the session from `snapshot` (secret from `store`), with a
     /// fresh app terminal of `cols` x `rows` and a new socket.
     func resume(_ snapshot: MoshResumeSnapshot, store: MoshResumeStore, cols: Int? = nil, rows: Int? = nil,
-                contactTimeout: UInt64 = 15_000) throws {
+                contactTimeout: UInt64 = 15_000, keepTerminal: Bool = false) throws {
         let cols = cols ?? self.cols, rows = rows ?? self.rows
         let secret = try MoshClient.secret(for: snapshot, in: store)
         let clock = self.clock
@@ -235,7 +235,12 @@ final class SimHarness {
         client = try MoshClient(resuming: secret, snapshot: snapshot, size: TerminalSize(cols: cols, rows: rows), now: now,
                                 store: store, contactTimeout: contactTimeout, wallClock: { clock.date })
         client.predictionDisplay = display
-        app = Terminal(delegate: SilentTerminalDelegate(), options: TerminalOptions(cols: cols, rows: rows, scrollback: 100))
+        if keepTerminal {
+            // The same process: the app keeps its terminal (and its scrollback).
+            if app.cols != cols || app.rows != rows { app.resize(cols: cols, rows: rows) }
+        } else {
+            app = Terminal(delegate: SilentTerminalDelegate(), options: TerminalOptions(cols: cols, rows: rows, scrollback: 100))
+        }
         outputEvents = 0
         overlay = .empty
         finished = false

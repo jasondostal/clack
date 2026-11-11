@@ -86,13 +86,14 @@
 // Failures, in bounded time. A resumed transport waits for the server's first applicable
 // state for `contactTimeout` (15 s by default), resending at the frame rate. No authentic
 // datagram by then: `noAnswer` (the server exited, timed out, was rebooted, or something
-// drops UDP). Authentic datagrams but no state we hold: `serverRejected`; at once if the
-// server's throwaway_num is newer than anything we hold (some other process acked it). A
-// server that is shutting down (signalled, or its network timeout fired while it still knew
-// our address) answers with its shutdown state: we ack it, so it exits, and fail with
-// `sessionEnded`. Until
-// the first applicable state the transport shows the snapshot's screen, which is a state the
-// server really had; it never applies a diff to a state it does not hold.
+// drops UDP). Authentic datagrams but no state we hold: `serverRejected`, without waiting
+// for the bound as soon as a server frame shows a throwaway_num newer than anything we hold
+// (some other process acked it; such a server cannot apply our user state either, so its
+// next frame is its 3 s heartbeat). A server that is shutting down (signalled, or its
+// network timeout fired while it still knew our address) answers with its shutdown state:
+// we ack it, so it exits, and fail with `sessionEnded`. Until the first applicable state
+// the transport shows the snapshot's screen, which is a state the server really had; it
+// never applies a diff to a state it does not hold.
 
 import Foundation
 import ClackTransport

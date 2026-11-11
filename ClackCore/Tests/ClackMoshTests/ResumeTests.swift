@@ -199,6 +199,29 @@ final class ResumeTests: XCTestCase {
         XCTAssertFalse(h.resumed)
     }
 
+    /// In the same process the app may keep its terminal: the restore output first resets
+    /// it (screen, pen, modes, title), so what it shows is still exactly the held state.
+    func testResumeIntoTheAppsExistingTerminal() throws {
+        let h = try SimHarness(link: .rtt(200), seed: 14)
+        let store = MemoryResumeStore()
+        h.advance(3000)
+        run(h, "vi")                     // leaves odd modes and a full screen behind
+        h.advance(2000)
+        h.type("ihello")
+        h.advance(2000)
+        let snapshot = try h.suspend(store: store)
+        h.advance(1000)
+        try h.resume(snapshot, store: store, keepTerminal: true)
+        XCTAssertEqual(h.appScreen, h.mirrorScreen, "the reset leaves nothing of the old screen")
+        settleResumed(h)
+        h.type("\u{1b}")
+        h.advance(500)
+        run(h, ":q")
+        h.advance(2000)
+        run(h, "echo back")
+        assertConverged(h)
+    }
+
     func testResumeWithADifferentWindowSize() throws {
         let h = try SimHarness(link: .rtt(300), seed: 4)
         let store = MemoryResumeStore()
