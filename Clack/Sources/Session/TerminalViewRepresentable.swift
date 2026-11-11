@@ -251,7 +251,9 @@ struct TerminalViewRepresentable: UIViewRepresentable {
         }
 
         func setTerminalTitle(source: TerminalView, title: String) {}
-        func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+        func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
+            controls.workingDirectory = directory
+        }
         func scrolled(source: TerminalView, position: Double) {
             predictions?.invalidate()
         }

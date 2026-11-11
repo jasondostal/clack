@@ -86,8 +86,9 @@ final class HostConnector {
     var onStep: (@MainActor @Sendable (ConnectStep) -> Void)?
 
     /// A secret the user typed that worked, kept in memory so Reconnect doesn't ask
-    /// again. Dropped with the session.
-    private var typedSecret: String?
+    /// again. Dropped with the session. Readable so a second connection to the same
+    /// host from this session (Files) can be handed it, in memory only.
+    private(set) var typedSecret: String?
 
     init(credentials: any CredentialSource = CredentialStore.shared,
          knownHosts: KnownHostsStore = .shared,
@@ -105,6 +106,15 @@ final class HostConnector {
 
     func forgetTypedSecret() {
         typedSecret = nil
+    }
+
+    /// Starts this connector with a secret another connector to the same host already
+    /// signed in with (the terminal's, for Files), as if it had been typed here: used
+    /// before the Keychain, dropped and asked for again if the server rejects it.
+    /// Never saved.
+    func reuseTypedSecret(_ secret: String?) {
+        guard let secret, !secret.isEmpty else { return }
+        typedSecret = secret
     }
 
     func connect(_ host: HostProfile, size: TerminalSize) async throws -> any TerminalTransport {

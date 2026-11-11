@@ -90,9 +90,13 @@ final class FileBrowserModel: ObservableObject {
     private var tasks: [UUID: Task<Void, Never>] = [:]
     private var loadGeneration = 0
     private var closed = false
+    /// Tried once, before the login directory (the terminal's working directory, when
+    /// Files is opened from a session).
+    private var startPath: String?
 
-    init(connect: @escaping Connect, downloadsDirectory: URL? = nil) {
+    init(connect: @escaping Connect, downloadsDirectory: URL? = nil, startPath: String? = nil) {
         self.connect = connect
+        self.startPath = startPath
         self.downloadsDirectory = downloadsDirectory ?? FileManager.default.temporaryDirectory
             .appendingPathComponent("Clack Downloads", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -148,10 +152,21 @@ final class FileBrowserModel: ObservableObject {
             }
             fileSystem = fs
             phase = .ready
+            var fallback: String?
+            if path == nil, let preferred = startPath {
+                startPath = nil
+                await load(preferred, isNavigation: true)
+                if path != nil { return }
+                // A dropped connection says so itself; a folder that can't be listed
+                // here (gone, no permission, another machine's) falls back to home.
+                guard phase == .ready, !closed else { return }
+                fallback = "Couldn't open the terminal's folder \u{201C}\(preferred)\u{201D}. This is your home folder."
+            }
             let target: String
             if let path { target = path } else { target = try await fs.realPath(".") }
             await load(target, isNavigation: path == nil)
             if path == nil { path = target }
+            if let fallback, notice == nil, phase == .ready { notice = BrowserNotice(text: fallback) }
         } catch is CancellationError {
             phase = .failed("Cancelled.")
         } catch {

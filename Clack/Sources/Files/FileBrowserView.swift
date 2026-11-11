@@ -3,7 +3,7 @@ import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// A saved host's files over SFTP: a panel in the app's style (X closes, one action on
+/// A host's files over SFTP (from its host card, or from its live session): a panel in the app's style (X closes, one action on
 /// the right), the folder path as keycaps, folders first, and transfers in a tray at
 /// the bottom. Tapping a file downloads it and opens Quick Look; its menu also has
 /// Save to Files and Share. The panel has its own SSH connection, closed with it.
@@ -11,8 +11,8 @@ struct FileBrowserView: View {
     @StateObject private var controller: FileBrowserController
     @Environment(\.dismiss) private var dismiss
 
-    init(target: FilesTarget) {
-        _controller = StateObject(wrappedValue: FileBrowserController(target: target))
+    init(target: FilesTarget, handoff: FilesHandoff? = nil) {
+        _controller = StateObject(wrappedValue: FileBrowserController(target: target, handoff: handoff))
     }
 
     var body: some View {

@@ -154,6 +154,10 @@ for P in $PALETTES; do
     shoot files-delete -debugFiles YES -debugFilesDelete photos
     shoot files-notice -debugFiles YES -debugFilesNotice YES
     shoot files-xl -debugFiles YES "${XL[@]}"
+    # Files from a running session (the folder key in the session bar is pressed ~3 s
+    # in): the demo tree at home, then at the folder an OSC 7 report would give.
+    SETTLE=8 shoot session-files -demo YES -debugSessionFiles YES
+    SETTLE=8 shoot session-files-osc7 -demo YES -debugSessionFiles 'file://demo.example.net/home/demo/projects'
 
     # --- Phase 2: terminal ---
     # Something on the clipboard so the paste key shows enabled.

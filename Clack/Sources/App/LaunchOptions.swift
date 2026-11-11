@@ -106,6 +106,12 @@ import Foundation
 ///     -debugFilesDelete <name>    file browser: ask to delete that entry
 ///     -debugFilesNotice YES       file browser (demo tree): try a folder without
 ///                                 permission, so the problem notice shows
+///     -debugSessionFiles YES|<url> session: press the session bar's Files key ~3 s
+///                                 after it shows; a file:// URL stands in for the
+///                                 terminal's OSC 7 working directory (the demo
+///                                 session opens the demo tree)
+///     -debugSessionFilesClose <s> with -debugSessionFiles: close Files this long after
+///                                 opening it (back to the terminal: keyboard, focus)
 ///     -debugSuspendExitAfter <s>  this long after launch: suspend every mosh session
 ///                                 as on going to the background, then exit(0), as if
 ///                                 iOS had ended the app there
@@ -194,6 +200,11 @@ enum LaunchOptions {
     static var filesNewFolder: Bool { defaults.bool(forKey: "debugFilesNewFolder") }
     static var filesDelete: String? { defaults.string(forKey: "debugFilesDelete") }
     static var filesNotice: Bool { defaults.bool(forKey: "debugFilesNotice") }
+    static var sessionFiles: String? { defaults.string(forKey: "debugSessionFiles") }
+    static var sessionFilesCloseAfter: Double? {
+        let value = defaults.double(forKey: "debugSessionFilesClose")
+        return value > 0 ? value : nil
+    }
     static var resumeTimeout: Double? {
         let value = defaults.double(forKey: "debugResumeTimeout")
         return value > 0 ? value : nil
