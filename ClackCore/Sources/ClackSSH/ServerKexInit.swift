@@ -8,18 +8,19 @@ struct ServerKexInit: Equatable {
     var hostKeys: [String]
     var ciphers: [String] // server to client
 
-    /// What swift-nio-ssh 0.15 offers as a client.
+    /// What the vendored swift-nio-ssh 0.15 offers as a client.
     static let clientKeyExchange = ["curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521"]
-    static let clientHostKeys = ["ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"]
+    static let clientHostKeys = ["ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+                                 "rsa-sha2-512", "rsa-sha2-256"]
     static let clientCiphers = ["aes256-gcm@openssh.com", "aes128-gcm@openssh.com"]
 
     /// A message naming the list with nothing in common, or nil if all overlap.
     var mismatchDescription: String? {
         func disjoint(_ server: [String], _ client: [String]) -> Bool { Set(server).isDisjoint(with: client) }
         if disjoint(hostKeys, Self.clientHostKeys) {
-            let rsaOnly = !hostKeys.isEmpty && hostKeys.allSatisfy { $0.hasPrefix("rsa-") || $0 == "ssh-rsa" }
-            return "The server only offers \(hostKeys.joined(separator: ", ")) host keys; this client supports ed25519 and ECDSA host keys"
-                + (rsaOnly ? " (RSA is not supported yet)." : ".")
+            let sha1RSAOnly = !hostKeys.isEmpty && hostKeys.allSatisfy { $0 == "ssh-rsa" }
+            return "The server only offers \(hostKeys.joined(separator: ", ")) host keys; this client supports ed25519, ECDSA and RSA (rsa-sha2-512/256) host keys"
+                + (sha1RSAOnly ? " (not ssh-rsa, which signs with SHA-1)." : ".")
         }
         if disjoint(keyExchange, Self.clientKeyExchange) {
             return "The server offers no key exchange this client supports (server: \(keyExchange.joined(separator: ", ")); client: \(Self.clientKeyExchange.joined(separator: ", ")))."

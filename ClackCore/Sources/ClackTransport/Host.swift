@@ -60,8 +60,9 @@ public enum AuthMethod: Equatable, Sendable, Codable {
 /// The secret material for one connection attempt, resolved by the caller.
 public enum Credential: Sendable {
     case password(String)
-    /// OpenSSH-format private key text ("-----BEGIN OPENSSH PRIVATE KEY-----"), plus
-    /// its passphrase if it is encrypted.
+    /// Private key text, plus its passphrase if it is encrypted: OpenSSH format
+    /// ("-----BEGIN OPENSSH PRIVATE KEY-----"; Ed25519, ECDSA or RSA), or an RSA key in
+    /// PEM / PKCS#8 form.
     case privateKey(openSSH: String, passphrase: String?)
     /// A private key held as an object instead of text: a Secure Enclave key, whose
     /// private half can't be read out at all (or a software stand-in for one in tests).
