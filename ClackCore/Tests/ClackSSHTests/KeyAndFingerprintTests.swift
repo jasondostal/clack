@@ -87,6 +87,11 @@ final class KeyAndFingerprintTests: XCTestCase {
         assertParseFails("hello", passphrase: nil, containing: "Not an OpenSSH private key")
     }
 
+    func testLocaleEnvironmentPicksLangAndLCOnly() {
+        let picked = SSHOptions.localeEnvironment(["LANG": "en_US.UTF-8", "LC_CTYPE": "UTF-8", "LC_EMPTY": "", "PATH": "/bin", "LANGUAGE": "en"])
+        XCTAssertEqual(picked, ["LANG": "en_US.UTF-8", "LC_CTYPE": "UTF-8"])
+    }
+
     // MARK: Key file surgery (for the tests above)
 
     private static func keyBlob(_ text: String) throws -> [UInt8] {

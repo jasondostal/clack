@@ -44,6 +44,54 @@ struct TestServer {
     }
 }
 
+/// A throwaway OpenSSH sshd on this machine that the tests may freeze (SIGSTOP), from env vars:
+///   CLACK_TEST_LOCAL_SSHD_PORT   — it listens on 127.0.0.1 at this port
+///   CLACK_TEST_LOCAL_SSHD_PID    — pid of the listening `sshd -D` (per-connection processes are its children)
+///   CLACK_TEST_LOCAL_SSHD_KEY    — unencrypted private key in its authorized_keys
+///   CLACK_TEST_LOCAL_SSHD_USER   — login name (default: the current user)
+/// Never point this at a shared server. A non-root sshd only logs in its own user; run e.g.
+///   /usr/sbin/sshd -D -e -f <config>   with Port, ListenAddress 127.0.0.1, HostKey,
+///   AuthorizedKeysFile, PidFile, UsePAM no, StrictModes no and PerSourcePenalties no.
+struct LocalSSHD {
+    let port: Int
+    let pid: pid_t
+    let keyPath: String
+    let user: String
+
+    static func fromEnvironment() throws -> LocalSSHD {
+        let env = ProcessInfo.processInfo.environment
+        guard let port = env["CLACK_TEST_LOCAL_SSHD_PORT"].flatMap(Int.init),
+              let pid = env["CLACK_TEST_LOCAL_SSHD_PID"].flatMap(Int32.init),
+              let key = env["CLACK_TEST_LOCAL_SSHD_KEY"], !key.isEmpty
+        else {
+            throw XCTSkip("set CLACK_TEST_LOCAL_SSHD_PORT, CLACK_TEST_LOCAL_SSHD_PID and CLACK_TEST_LOCAL_SSHD_KEY to run local-sshd tests")
+        }
+        let user = env["CLACK_TEST_LOCAL_SSHD_USER"].flatMap { $0.isEmpty ? nil : $0 } ?? NSUserName()
+        return LocalSSHD(port: port, pid: pid, keyPath: (key as NSString).expandingTildeInPath, user: user)
+    }
+
+    func credential() throws -> Credential {
+        .privateKey(openSSH: try String(contentsOfFile: keyPath, encoding: .utf8), passphrase: nil)
+    }
+
+    func profile(command: String? = nil) -> HostProfile {
+        HostProfile(name: "local-sshd", hostname: "127.0.0.1", port: port, username: user, auth: .password, startupCommand: command)
+    }
+
+    /// Every process below the listener: one subtree per open connection.
+    func connectionProcesses() -> [pid_t] {
+        var found: [pid_t] = []
+        var queue = [pid]
+        while let parent = queue.popLast() {
+            let children = ((try? Tools.run("/usr/bin/pgrep", ["-P", "\(parent)"])) ?? "")
+                .split(separator: "\n").compactMap { pid_t($0) }
+            found += children
+            queue += children
+        }
+        return found
+    }
+}
+
 // MARK: - Processes / temp files
 
 enum Tools {

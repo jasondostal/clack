@@ -40,7 +40,12 @@ let package = Package(
         .testTarget(name: "ClackTransportTests", dependencies: ["ClackTransport"]),
         .testTarget(
             name: "ClackSSHTests",
-            dependencies: ["ClackSSH", .product(name: "SwiftTerm", package: "SwiftTerm")]
+            dependencies: [
+                "ClackSSH", .product(name: "SwiftTerm", package: "SwiftTerm"),
+                // For the in-process SSH server the client is tested against.
+                .product(name: "NIOSSH", package: "swift-nio-ssh"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+            ]
         ),
         .testTarget(
             name: "ClackMoshTests",
