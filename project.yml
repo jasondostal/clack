@@ -22,6 +22,8 @@ targets:
         product: ClackTransport
       - package: ClackCore
         product: ClackSSH
+      - package: ClackCore
+        product: ClackMosh
       - package: SwiftTerm
     info:
       path: Clack/Info.plist
@@ -30,7 +32,7 @@ targets:
         # from MARKETING_VERSION / CURRENT_PROJECT_VERSION below (XcodeGen otherwise writes a literal 1.0 / 1)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        NSLocalNetworkUsageDescription: Clack connects to SSH servers on your local network.
+        NSLocalNetworkUsageDescription: Clack connects to SSH and mosh servers on your local network.
         UILaunchScreen:
           UIColorName: LaunchBackground
         UIRequiresFullScreen: true
@@ -39,8 +41,9 @@ targets:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeRight
           - UIInterfaceOrientationLandscapeLeft
-        # ITSAppUsesNonExemptEncryption deliberately unset: SSH is encryption the
-        # owner has to answer the export question for before App Store upload.
+        # SSH and mosh are encryption beyond what the OS provides (non-exempt). The
+        # owner files the export compliance documentation; no distribution in France.
+        ITSAppUsesNonExemptEncryption: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.ducktyping.clack

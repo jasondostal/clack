@@ -16,10 +16,20 @@ enum HostKeyDecision: Equatable {
     }
 }
 
+/// One trusted server key, as listed in the known hosts screen.
+struct KnownHostEntry: Identifiable, Equatable {
+    var hostname: String
+    var port: Int
+    var key: HostKey
+    var id: String { KnownHostsStore.entryName(hostname: hostname, port: port) }
+}
+
 /// Trusted server keys, host:port -> HostKey, persisted as JSON in Application
 /// Support. Public keys are not secret, so this is not in the Keychain.
 /// Thread-safe: the host key validator calls it from the transport's task.
 final class KnownHostsStore: @unchecked Sendable {
+    static let shared = KnownHostsStore()
+
     private let fileURL: URL
     private let lock = NSLock()
     private var entries: [String: HostKey]
@@ -39,6 +49,27 @@ final class KnownHostsStore: @unchecked Sendable {
         let name = hostname.lowercased()
         return port == 22 ? name : "[\(name)]:\(port)"
     }
+
+    /// Inverse of `entryName`: "name" is port 22, "[name]:port" anything else.
+    static func parseEntryName(_ entry: String) -> (hostname: String, port: Int) {
+        if entry.hasPrefix("["), let close = entry.range(of: "]:", options: .backwards),
+           let port = Int(entry[close.upperBound...]) {
+            return (String(entry[entry.index(after: entry.startIndex)..<close.lowerBound]), port)
+        }
+        return (entry, 22)
+    }
+
+    /// Every trusted key, sorted by hostname then port.
+    func all() -> [KnownHostEntry] {
+        let snapshot = lock.withLock { entries }
+        return snapshot.map { name, key in
+            let (hostname, port) = Self.parseEntryName(name)
+            return KnownHostEntry(hostname: hostname, port: port, key: key)
+        }
+        .sorted { ($0.hostname, $0.port) < ($1.hostname, $1.port) }
+    }
+
+    var isEmpty: Bool { lock.withLock { entries.isEmpty } }
 
     func key(hostname: String, port: Int) -> HostKey? {
         lock.withLock { entries[Self.entryName(hostname: hostname, port: port)] }

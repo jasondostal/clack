@@ -8,6 +8,7 @@ struct KeyListView: View {
     @State private var keys: [StoredKeyInfo] = []
     @State private var importing = false
     @State private var errorMessage: String?
+    @State private var pendingDelete: StoredKeyInfo?
 
     var body: some View {
         NavigationStack {
@@ -27,7 +28,7 @@ struct KeyListView: View {
                         }
                     }
                     .swipeActions {
-                        Button(role: .destructive) { delete(key) } label: { Label("Delete", systemImage: "trash") }
+                        Button(role: .destructive) { pendingDelete = key } label: { Label("Delete", systemImage: "trash") }
                     }
                 }
             }
@@ -45,12 +46,34 @@ struct KeyListView: View {
             .sheet(isPresented: $importing) {
                 KeyImportView { keys.append($0); sort() }
             }
+            .confirmationDialog(
+                "Delete \(pendingDelete?.name ?? "key")?",
+                isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+                titleVisibility: .visible,
+                presenting: pendingDelete
+            ) { key in
+                Button("Delete key", role: .destructive) { delete(key) }
+            } message: { key in
+                Text(Self.deleteWarning(users: hostsUsing(key)))
+            }
             .alert("Keychain", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(errorMessage ?? "") }
             .task {
                 do { keys = try await CredentialStore.shared.listKeys() } catch { errorMessage = error.localizedDescription }
             }
+        }
+    }
+
+    /// What deleting a key does, naming the hosts that would be left without one.
+    static func deleteWarning(users: [String]) -> String {
+        switch users.count {
+        case 0:
+            return "The private key is removed from this device. This can't be undone."
+        case 1:
+            return "\(users[0]) uses this key and won't be able to connect until you pick another key for it. This can't be undone."
+        default:
+            return "\(users.joined(separator: ", ")) use this key and won't be able to connect until you pick another key for them. This can't be undone."
         }
     }
 

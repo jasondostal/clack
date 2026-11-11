@@ -4,21 +4,33 @@ import SwiftUI
 struct HostListView: View {
     @EnvironmentObject private var hosts: HostStore
     let openSession: (SessionTarget) -> Void
-    /// Open the new-host editor on appear (debug screenshots).
-    var startEditing = false
+    /// The panel (sheet) on screen. Owned by the root so launch options can open one.
+    @Binding var panel: Panel?
+    /// A quick-connect host that worked, offered for saving.
+    @Binding var saveOffer: HostProfile?
 
-    @State private var editing: EditTarget?
-    @State private var showingKeys = false
     @State private var pendingDelete: HostProfile?
     @State private var errorMessage: String?
+    /// Opened once the quick-connect panel has finished closing.
+    @State private var pendingSession: SessionTarget?
 
-    enum EditTarget: Identifiable {
-        case new
-        case existing(HostProfile)
+    enum Panel: Identifiable {
+        case newHost
+        case editHost(HostProfile)
+        /// New host prefilled from a quick-connect session.
+        case saveHost(HostProfile)
+        case quickConnect(prefill: String)
+        case keys
+        case knownHosts
+
         var id: String {
             switch self {
-            case .new: return "new"
-            case .existing(let host): return host.id.uuidString
+            case .newHost: return "new"
+            case .editHost(let host): return "edit-" + host.id.uuidString
+            case .saveHost(let host): return "save-" + host.id.uuidString
+            case .quickConnect: return "quick"
+            case .keys: return "keys"
+            case .knownHosts: return "known"
             }
         }
     }
@@ -26,7 +38,7 @@ struct HostListView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if hosts.hosts.isEmpty {
+                if hosts.hosts.isEmpty && saveOffer == nil {
                     empty
                 } else {
                     list
@@ -34,22 +46,27 @@ struct HostListView: View {
             }
             .navigationTitle("Hosts")
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { showingKeys = true } label: { Label("Keys", systemImage: "key") }
+                ToolbarItemGroup(placement: .topBarLeading) {
+                    Button { panel = .keys } label: { Label("Keys", systemImage: "key") }
+                    Button { panel = .knownHosts } label: { Label("Known hosts", systemImage: "checkmark.shield") }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button { openSession(.demo) } label: { Label("Demo session", systemImage: "terminal") }
-                    Button { editing = .new } label: { Label("Add host", systemImage: "plus") }
+                    Button { panel = .quickConnect(prefill: "") } label: { Label("Quick connect", systemImage: "bolt") }
+                    Button { panel = .newHost } label: { Label("Add host", systemImage: "plus") }
                 }
             }
-            .sheet(item: $editing) { target in
-                switch target {
-                case .new: HostEditorView(original: nil)
-                case .existing(let host): HostEditorView(original: host)
+            .sheet(item: $panel, onDismiss: openPendingSession) { panel in
+                switch panel {
+                case .newHost: HostEditorView(original: nil)
+                case .editHost(let host): HostEditorView(original: host)
+                case .saveHost(let host): HostEditorView(original: nil, template: host)
+                case .quickConnect(let prefill):
+                    QuickConnectView(initialText: prefill) { pendingSession = .quick($0) }
+                case .keys: KeyListView()
+                case .knownHosts: KnownHostsView()
                 }
             }
-            .sheet(isPresented: $showingKeys) { KeyListView() }
-            .onAppear { if startEditing && editing == nil { editing = .new } }
             .confirmationDialog(
                 "Delete \(pendingDelete?.name ?? "host")?",
                 isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
@@ -68,19 +85,28 @@ struct HostListView: View {
         }
     }
 
+    private func openPendingSession() {
+        guard let target = pendingSession else { return }
+        pendingSession = nil
+        openSession(target)
+    }
+
     private var list: some View {
         List {
+            if let offer = saveOffer {
+                Section { saveOfferRow(offer) }
+            }
             ForEach(hosts.hosts) { host in
                 Button { openSession(.host(host)) } label: { HostRow(host: host) }
                     .buttonStyle(.plain)
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         Button(role: .destructive) { pendingDelete = host } label: { Label("Delete", systemImage: "trash") }
-                        Button { editing = .existing(host) } label: { Label("Edit", systemImage: "pencil") }
+                        Button { panel = .editHost(host) } label: { Label("Edit", systemImage: "pencil") }
                             .tint(.gray)
                     }
                     .contextMenu {
                         Button { openSession(.host(host)) } label: { Label("Connect", systemImage: "play") }
-                        Button { editing = .existing(host) } label: { Label("Edit", systemImage: "pencil") }
+                        Button { panel = .editHost(host) } label: { Label("Edit", systemImage: "pencil") }
                         Button(role: .destructive) { pendingDelete = host } label: { Label("Delete", systemImage: "trash") }
                     }
             }
@@ -91,6 +117,37 @@ struct HostListView: View {
         .listStyle(.insetGrouped)
     }
 
+    private func saveOfferRow(_ host: HostProfile) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Save this host?")
+                        .font(.body.weight(.medium))
+                    Text(HostKeyTrust.endpoint(hostname: host.hostname, port: host.port, username: host.username))
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 0)
+                Button { saveOffer = nil } label: {
+                    Image(systemName: "xmark").font(.footnote.weight(.semibold))
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Don't save")
+            }
+            Button {
+                saveOffer = nil
+                panel = .saveHost(host)
+            } label: {
+                Label("Save host…", systemImage: "square.and.arrow.down").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding(.vertical, 4)
+    }
+
     private var empty: some View {
         VStack(spacing: 18) {
             Image(systemName: "server.rack")
@@ -98,8 +155,10 @@ struct HostListView: View {
                 .foregroundStyle(.secondary)
             Text("No hosts yet")
                 .font(.title3.weight(.semibold))
-            Button { editing = .new } label: { Label("Add a host", systemImage: "plus") }
+            Button { panel = .newHost } label: { Label("Add a host", systemImage: "plus") }
                 .buttonStyle(.borderedProminent)
+            Button { panel = .quickConnect(prefill: "") } label: { Label("Quick connect", systemImage: "bolt") }
+                .buttonStyle(.bordered)
             Button { openSession(.demo) } label: { Label("Try the demo session", systemImage: "terminal") }
                 .buttonStyle(.bordered)
         }
@@ -125,10 +184,20 @@ private struct HostRow: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 22)
             VStack(alignment: .leading, spacing: 3) {
-                Text(host.name.isEmpty ? host.hostname : host.name)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(.primary)
-                Text(address)
+                HStack(spacing: 6) {
+                    Text(host.name.isEmpty ? host.hostname : host.name)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.primary)
+                    if host.carrier == .mosh {
+                        Text("mosh")
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .overlay(Capsule().stroke(Color.secondary.opacity(0.5)))
+                    }
+                }
+                Text(HostKeyTrust.endpoint(hostname: host.hostname, port: host.port, username: host.username))
                     .font(.system(size: 13, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -147,11 +216,6 @@ private struct HostRow: View {
         }
         .padding(.vertical, 2)
         .contentShape(Rectangle())
-    }
-
-    private var address: String {
-        let base = "\(host.username)@\(host.hostname)"
-        return host.port == 22 ? base : "\(base):\(host.port)"
     }
 
     private var authSymbol: String {

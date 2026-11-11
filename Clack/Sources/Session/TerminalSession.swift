@@ -27,6 +27,11 @@ final class TerminalSession: ObservableObject {
     }
 
     @Published private(set) var state: State = .idle
+    /// Set while a running session hears nothing from the server (mosh only). The
+    /// session is still open and the terminal still usable; nil again on `.live`.
+    @Published private(set) var stalledSince: Date?
+    /// True once the session has been running at least once (for "save this host?").
+    private(set) var hasRun = false
     let title: String
 
     private let factory: TransportFactory
@@ -90,6 +95,7 @@ final class TerminalSession: ObservableObject {
         }
         transport = nil
         attempt += 1
+        stalledSince = nil
         if case .ended = state { return }
         state = .ended(failure: nil)
     }
@@ -100,6 +106,7 @@ final class TerminalSession: ObservableObject {
         guard let size else { return }
         attempt += 1
         let current = attempt
+        stalledSince = nil
         state = .connecting
         connectTask = Task { [weak self, factory] in
             do {
@@ -119,6 +126,7 @@ final class TerminalSession: ObservableObject {
     private func run(_ transport: any TerminalTransport, attempt current: Int) {
         self.transport = transport
         state = .running
+        hasRun = true
 
         // Serial writer: one task, awaiting each write before the next.
         let (writes, writer) = AsyncStream.makeStream(of: Write.self, bufferingPolicy: .unbounded)
@@ -154,8 +162,10 @@ final class TerminalSession: ObservableObject {
                 switch event {
                 case .output(let data):
                     self.sink?.feed(data)
-                case .connectivity:
-                    break
+                case .connectivity(.live):
+                    self.stalledSince = nil
+                case .connectivity(.stalled(let since)):
+                    self.stalledSince = since
                 case .closed(let error):
                     closedError = .some(error)
                 }
@@ -164,6 +174,7 @@ final class TerminalSession: ObservableObject {
             self.writer?.finish()
             self.writer = nil
             self.transport = nil
+            self.stalledSince = nil
             // A stream that finishes without `.closed` is treated as a clean exit.
             let error: Error? = closedError ?? nil
             self.state = .ended(failure: error.map(Self.describe))

@@ -7,11 +7,17 @@ import Foundation
 ///     -open <name or hostname>    open straight into connecting to a saved host
 ///     -demoHostKey new|changed    demo session first asks the host key question
 ///                                 (sample keys, through the real trust prompt)
+///     -demoAuth password|rejected demo session first asks for a password (it
+///                                 accepts "demo"); "rejected" submits a wrong one
+///                                 for you so the retry prompt shows
+///     -demoStall YES              demo link reports "stalled" about 1 s in and
+///                                 "live" again at 25 s (the link-health banner)
 ///
 /// Debug builds only:
 ///
-///     -debugSampleHosts YES       add example hosts if the list is empty
-///     -debugSeedHost name,hostname,port,user
+///     -debugSampleHosts YES       add example hosts (and example trusted host keys)
+///                                 if the lists are empty
+///     -debugSeedHost name,hostname,port,user[,ssh|mosh]
 ///                                 save a key-auth host; key text comes from the
 ///                                 CLACK_DEBUG_KEY environment variable (pass it
 ///                                 as SIMCTL_CHILD_CLACK_DEBUG_KEY to simctl launch),
@@ -20,13 +26,22 @@ import Foundation
 ///                                 (a CHANGED key still asks)
 ///     -debugType <text>           type this once the session is running ("\n" = return)
 ///     -debugOrientation landscape rotate the interface (simctl can't rotate)
-///     -debugEditor YES            open the new-host editor
+///     -debugEditor YES|<name>     open the host editor: new host, or the saved host
+///                                 with that name
+///     -debugQuickConnect YES|<text>
+///                                 open quick connect (prefilled with <text>)
+///     -debugKnownHosts YES        open the known hosts screen
+///     -debugKeys YES              open the keys screen
+///     -debugSaveOffer user@host[:port]
+///                                 show the "save this host?" offer on the hosts list
 enum LaunchOptions {
     private static var defaults: UserDefaults { .standard }
 
     static var demo: Bool { defaults.bool(forKey: "demo") }
     static var openHost: String? { defaults.string(forKey: "open") }
     static var demoHostKey: String? { defaults.string(forKey: "demoHostKey") }
+    static var demoAuth: String? { defaults.string(forKey: "demoAuth") }
+    static var demoStall: Bool { defaults.bool(forKey: "demoStall") }
 
     #if DEBUG
     static var sampleHosts: Bool { defaults.bool(forKey: "debugSampleHosts") }
@@ -35,9 +50,18 @@ enum LaunchOptions {
     static var seedKeyPassphrase: String? { ProcessInfo.processInfo.environment["CLACK_DEBUG_KEY_PASSPHRASE"] }
     static var autoTrustNew: Bool { defaults.bool(forKey: "debugAutoTrustNew") }
     static var landscape: Bool { defaults.string(forKey: "debugOrientation") == "landscape" }
-    static var editor: Bool { defaults.bool(forKey: "debugEditor") }
+    static var editor: String? { defaults.string(forKey: "debugEditor") }
+    static var quickConnect: String? { defaults.string(forKey: "debugQuickConnect") }
+    static var knownHosts: Bool { defaults.bool(forKey: "debugKnownHosts") }
+    static var keys: Bool { defaults.bool(forKey: "debugKeys") }
+    static var saveOffer: String? { defaults.string(forKey: "debugSaveOffer") }
     static var typeOnStart: Data? {
         defaults.string(forKey: "debugType").map { Data($0.replacingOccurrences(of: "\\n", with: "\r").utf8) }
+    }
+
+    /// "YES"-style values mean "on, no argument".
+    static func isFlag(_ value: String) -> Bool {
+        ["yes", "true", "1"].contains(value.lowercased())
     }
     #else
     static var autoTrustNew: Bool { false }

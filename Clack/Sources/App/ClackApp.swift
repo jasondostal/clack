@@ -19,17 +19,18 @@ struct ClackApp: App {
 struct RootView: View {
     @EnvironmentObject private var hosts: HostStore
     @State private var activeSession: SessionTarget?
+    @State private var panel: HostListView.Panel?
+    @State private var saveOffer: HostProfile?
     @State private var didApplyLaunchOptions = false
-    #if DEBUG
-    private var debugEditor: Bool { LaunchOptions.editor }
-    #else
-    private var debugEditor: Bool { false }
-    #endif
 
     var body: some View {
-        HostListView(openSession: { activeSession = $0 }, startEditing: debugEditor)
+        HostListView(openSession: { activeSession = $0 }, panel: $panel, saveOffer: $saveOffer)
             .fullScreenCover(item: $activeSession) { target in
-                SessionView(target: target) { activeSession = nil }
+                SessionView(target: target) { didRun in
+                    // A quick-connect session that worked: offer to save the host.
+                    if case .quick(let host) = target, didRun { saveOffer = host }
+                    activeSession = nil
+                }
             }
             .task { await applyLaunchOptions() }
     }
@@ -44,6 +45,23 @@ struct RootView: View {
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { error in
                 NSLog("Clack: rotate failed: %@", "\(error)")
             }
+        }
+        if let editor = LaunchOptions.editor {
+            if LaunchOptions.isFlag(editor) {
+                panel = .newHost
+            } else if let host = hosts.host(matching: editor) {
+                panel = .editHost(host)
+            }
+        } else if let quick = LaunchOptions.quickConnect {
+            panel = .quickConnect(prefill: LaunchOptions.isFlag(quick) ? "" : quick)
+        } else if LaunchOptions.knownHosts {
+            panel = .knownHosts
+        } else if LaunchOptions.keys {
+            panel = .keys
+        }
+        if let offer = LaunchOptions.saveOffer, let address = try? QuickConnectAddress.parse(offer) {
+            saveOffer = HostProfile(name: address.hostname, hostname: address.hostname, port: address.port,
+                                    username: address.username, auth: .password)
         }
         #endif
         if LaunchOptions.demo {

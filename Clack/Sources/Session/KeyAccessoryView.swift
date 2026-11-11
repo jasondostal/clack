@@ -49,7 +49,7 @@ final class KeyAccessoryView: UIInputView, UIInputViewAudioFeedback {
         let symbols = stack(KeyMapping.symbols.map { symbol in
             key(title: symbol) { [weak self] in self?.terminal?.typeFromAccessory(symbol) }
         })
-        let scroller = UIScrollView()
+        let scroller = FadingScrollView()
         scroller.showsHorizontalScrollIndicator = false
         scroller.alwaysBounceHorizontal = true
         scroller.delaysContentTouches = false
@@ -188,5 +188,37 @@ final class KeyAccessoryView: UIInputView, UIInputViewAudioFeedback {
 
     private func click() {
         UIDevice.current.playInputClick()
+    }
+}
+
+/// A horizontal scroller whose edges fade out where there is more to scroll to, so
+/// a key cut off at the edge reads as "more this way" instead of a broken layout.
+final class FadingScrollView: UIScrollView {
+    private let fade = CAGradientLayer()
+    static let fadeWidth: CGFloat = 28
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        fade.startPoint = CGPoint(x: 0, y: 0.5)
+        fade.endPoint = CGPoint(x: 1, y: 0.5)
+        layer.mask = fade
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not used") }
+
+    // Called on every scroll (the bounds origin moves), so the fade tracks the offset.
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fade.frame = bounds
+        let width = max(bounds.width, 1)
+        let edge = min(Self.fadeWidth / width, 0.3)
+        let moreLeft = contentOffset.x > 1
+        let moreRight = contentOffset.x + bounds.width < contentSize.width - 1
+        let solid = UIColor.black.cgColor, clear = UIColor.clear.cgColor
+        fade.colors = [moreLeft ? clear : solid, solid, solid, moreRight ? clear : solid]
+        fade.locations = [0, NSNumber(value: Double(edge)), NSNumber(value: Double(1 - edge)), 1]
+        CATransaction.commit()
     }
 }
