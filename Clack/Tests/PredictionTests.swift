@@ -395,6 +395,40 @@ final class SessionPredictionTests: XCTestCase {
         _ = await pump.value
     }
 
+    func testStallRightAfterResumeIsHeldBackBriefly() async throws {
+        let center = NotificationCenter()
+        let transport = FakePredictiveTransport()
+        let session = TerminalSession(title: "t", notifications: center, stallGraceAfterResume: 0.3) { _ in transport }
+        session.terminalResized(TerminalSize(cols: 30, rows: 12))
+        try await waitUntil { session.state == .running }
+
+        // Not resumed: shown at once, as before.
+        let since = Date(timeIntervalSince1970: 1_000)
+        transport.push(.connectivity(.stalled(since: since)))
+        try await waitUntil { session.stalledSince == since }
+        transport.push(.connectivity(.live))
+        try await waitUntil { session.stalledSince == nil }
+
+        // Resumed, stalled, live again within the grace: never shown.
+        center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        transport.push(.connectivity(.stalled(since: since)))
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertNil(session.stalledSince)
+        transport.push(.connectivity(.live))
+        try await Task.sleep(nanoseconds: 400_000_000)
+        XCTAssertNil(session.stalledSince, "the round trip after the roam cleared it")
+
+        // Resumed and still stalled after the grace: shown.
+        center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        transport.push(.connectivity(.stalled(since: since)))
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertNil(session.stalledSince)
+        try await waitUntil { session.stalledSince == since }
+        transport.push(.closed(nil))
+        try await waitUntil { session.state == .ended(failure: nil) }
+        XCTAssertNil(session.stalledSince)
+    }
+
     private func waitUntil(timeout: TimeInterval = 2, _ condition: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition() {

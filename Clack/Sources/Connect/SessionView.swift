@@ -69,6 +69,7 @@ final class SessionController: ObservableObject {
             factory = demoFactory
         }
         session = TerminalSession(title: target.title, initialInput: LaunchOptions.typeOnStart,
+                                  initialInputInterval: LaunchOptions.typeInterval,
                                   predictionMode: AppSettings.predictionMode(), factory: factory)
     }
 

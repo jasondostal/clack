@@ -49,6 +49,8 @@ final class TerminalSession: ObservableObject {
     private let factory: TransportFactory
     /// Sent once, the first time the session is running (scripted screenshots).
     private var initialInput: Data?
+    /// Type `initialInput` one byte at a time, this many seconds apart (nil = at once).
+    private let initialInputInterval: Double?
     private weak var sink: TerminalOutputSink?
     private var transport: (any TerminalTransport)?
     private var writer: AsyncStream<Write>.Continuation?
@@ -64,14 +66,25 @@ final class TerminalSession: ObservableObject {
         case resize(TerminalSize)
     }
 
+    /// After returning to the foreground, a stall report this fresh is held back: after
+    /// a suspension the link reports "stalled" before the first reply to our roam
+    /// could arrive, and the banner would flash for one round trip.
+    let stallGraceAfterResume: TimeInterval
+    private var resumedAt: Date?
+    /// A stall reported but held back by the grace period.
+    private var heldStall: Date?
     private let notifications: NotificationCenter
     private var foregroundObserver: NSObjectProtocol?
 
     /// `notifications`: where "the app is returning to the foreground" is heard.
-    init(title: String, initialInput: Data? = nil, predictionMode: PredictionMode = .adaptive,
-         notifications: NotificationCenter = .default, factory: @escaping TransportFactory) {
+    init(title: String, initialInput: Data? = nil, initialInputInterval: Double? = nil,
+         predictionMode: PredictionMode = .adaptive,
+         notifications: NotificationCenter = .default, stallGraceAfterResume: TimeInterval = 2,
+         factory: @escaping TransportFactory) {
+        self.stallGraceAfterResume = stallGraceAfterResume
         self.title = title
         self.initialInput = initialInput
+        self.initialInputInterval = initialInputInterval
         self.predictionMode = predictionMode
         self.factory = factory
         self.notifications = notifications
@@ -130,8 +143,24 @@ final class TerminalSession: ObservableObject {
     /// The app is back in the foreground: a session that may have sat on a dead socket
     /// or a changed network moves to a fresh path at once.
     func returnedToForeground() {
+        resumedAt = Date()
         guard state == .running, let roaming = transport as? RoamingTransport else { return }
         Task { await roaming.roam() }
+    }
+
+    private func linkStalled(since: Date, attempt current: Int) {
+        let remaining = resumedAt.map { stallGraceAfterResume - Date().timeIntervalSince($0) } ?? 0
+        guard remaining > 0 else {
+            stalledSince = since
+            return
+        }
+        heldStall = since
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+            guard let self, self.attempt == current, self.state == .running, self.heldStall == since else { return }
+            self.heldStall = nil
+            self.stalledSince = since
+        }
     }
 
     private func sendResize(_ size: TerminalSize) {
@@ -239,9 +268,17 @@ final class TerminalSession: ObservableObject {
         if let initialInput {
             // After the keyboard, rotation and the remote prompt have settled.
             self.initialInput = nil
+            let interval = initialInputInterval
             Task {
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
-                writer.yield(.bytes(initialInput))
+                guard let interval else {
+                    writer.yield(.bytes(initialInput))
+                    return
+                }
+                for byte in initialInput {
+                    writer.yield(.bytes(Data([byte])))
+                    try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                }
             }
         }
 
@@ -255,9 +292,10 @@ final class TerminalSession: ObservableObject {
                     self.sink?.feed(data)
                     self.predictionGate.outputFed()
                 case .connectivity(.live):
+                    self.heldStall = nil
                     self.stalledSince = nil
                 case .connectivity(.stalled(let since)):
-                    self.stalledSince = since
+                    self.linkStalled(since: since, attempt: current)
                 case .closed(let error):
                     closedError = .some(error)
                 }

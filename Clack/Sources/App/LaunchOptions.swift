@@ -31,6 +31,7 @@ import Foundation
 ///     -debugAutoTrustNew YES      trust never-seen host keys without asking
 ///                                 (a CHANGED key still asks)
 ///     -debugType <text>           type this once the session is running ("\n" = return)
+///     -debugTypeInterval <ms>     type it one key at a time, this far apart
 ///     -debugOrientation landscape rotate the interface (simctl can't rotate)
 ///     -debugEditor YES|<name>     open the host editor: new host, or the saved host
 ///                                 with that name
@@ -74,6 +75,10 @@ enum LaunchOptions {
         return value > 0 ? CGFloat(value) : 13
     }
     static var moshDelay: Int { max(0, defaults.integer(forKey: "debugMoshDelay")) }
+    static var typeInterval: Double? {
+        let ms = defaults.double(forKey: "debugTypeInterval")
+        return ms > 0 ? ms / 1000 : nil
+    }
     static var typeOnStart: Data? {
         defaults.string(forKey: "debugType").map { Data($0.replacingOccurrences(of: "\\n", with: "\r").utf8) }
     }
@@ -85,6 +90,7 @@ enum LaunchOptions {
     #else
     static var autoTrustNew: Bool { false }
     static var typeOnStart: Data? { nil }
+    static var typeInterval: Double? { nil }
     static var fontSize: CGFloat { 13 }
     static var moshDelay: Int { 0 }
     #endif
