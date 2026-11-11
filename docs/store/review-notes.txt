@@ -1,0 +1,22 @@
+Clack is an SSH and mosh client: it connects to servers the user owns or administers. It has no account, no in-app purchase, no server of its own and collects no data.
+
+TRYING IT WITHOUT A SERVER
+On first launch the Hosts screen is empty. Tap "Try the demo" (also in the ... menu as "Demo session"). The demo is a terminal session that runs on the device with no network: type to see input echoed, try the key row above the keyboard (esc, ctrl, tab, arrows, symbols), pinch to change the text size, and type "help" for its commands, for example "ls -la" or "colors". The folder key in the session bar opens Files on a demo file tree; "Demo files" in the ... menu opens it too (browse, preview, share, upload, new folder, rename, delete all work on the in-memory tree). The snippets key (list icon) sends saved commands.
+
+Keys (... menu > Keys > New) can be generated without a server: an Ed25519 key, or a Secure Enclave key, which on a device with Face ID can be set to ask for Face ID on each use (the Face ID prompt appears when the key is used to sign in to a server).
+
+TRYING IT WITH A SERVER
+TODO-OWNER: if you want to give review a test server, put its address, user name and password here (a throwaway account on a disposable host), and say whether mosh-server is installed on it. Otherwise delete this paragraph.
+Any SSH server works: tap +, enter the host, port 22, user name and password, choose SSH, Save, then tap the host. The first connection shows the server's host key fingerprint to trust.
+Mosh needs mosh-server installed on the host and UDP ports 60000-61000 open to the phone; Clack starts mosh-server over SSH, then talks to it over UDP. With mosh, lock the phone or switch networks and come back: the session continues.
+
+PERMISSIONS
+- Local network: asked the first time the user connects to a host on the local network.
+- Face ID: only for Secure Enclave keys set to "Ask each time".
+- Add to Photos: only if the user picks Save Image in the share sheet for a downloaded file.
+
+KEYS AND PRIVACY
+Private keys are stored in the Keychain on the device. Secure Enclave keys are created in the Secure Enclave and never leave the device. Keys and passwords sync only through the user's own iCloud Keychain, and only if the user turns on "Sync keys and passwords" in Settings; hosts, settings, known host keys and snippets sync through the user's own iCloud key-value storage. Nothing is sent to the developer.
+
+ENCRYPTION
+The app uses SSH and mosh encryption (standard algorithms; details in the export compliance answers). It is not offered in France.

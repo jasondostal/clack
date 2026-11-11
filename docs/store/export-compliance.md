@@ -1,0 +1,73 @@
+# Export compliance: fact sheet
+
+This is not legal advice and does not decide anything. It lists the facts App Store
+Connect's encryption questions ask about, checked against the code on 2026-11-11, so the
+owner can answer them (and file any documentation) himself.
+
+## What the build declares today
+
+`ITSAppUsesNonExemptEncryption = true` is already set (project.yml, with a comment that
+the owner files the export compliance documentation and does not distribute in France).
+With `true`, App Store Connect asks the encryption questions for the build and may ask
+for documentation before the build can be released. The alternative, `false`, declares
+that the app uses no encryption or only exempt encryption; it should only be set if the
+owner has concluded that Clack's encryption qualifies as exempt. **DECISION-NEEDED,
+owner's call**; the key is left as it is.
+
+Possibly useful once answered: if Apple issues an export compliance code for the app,
+it can be added as `ITSEncryptionExportComplianceCode` so later builds skip the question.
+
+## France
+
+The owner decided Clack will **not be available in France at launch** (France requires
+its own declaration for encryption products). In App Store Connect: Pricing and
+Availability -> deselect France. That is a per-app availability setting, not something
+in the binary.
+
+## Purpose of the encryption
+
+Authentication and confidentiality of the user's own remote terminal and file transfer
+sessions (SSH, mosh, SFTP), and protection of the user's keys and passwords on the
+device. No proprietary or non-standard algorithms. No encryption is offered as a
+general-purpose service to other apps or users.
+
+## Algorithms, and where each comes from
+
+All standard, published algorithms.
+
+| Use | Algorithms | Implemented by |
+|---|---|---|
+| SSH transport encryption | AES-256-GCM, AES-128-GCM (`aes256-gcm@openssh.com`, `aes128-gcm@openssh.com`) | swift-nio-ssh (open source, Apple), cipher from **Apple CryptoKit (OS)** via swift-crypto |
+| SSH key exchange | Curve25519 ECDH (`curve25519-sha256`), ECDH on NIST P-256/P-384/P-521, SHA-2 | swift-nio-ssh, primitives from **CryptoKit (OS)** |
+| SSH host and user keys (signatures) | Ed25519, ECDSA P-256/P-384/P-521 | swift-nio-ssh + **CryptoKit (OS)** |
+| Secure Enclave keys | ECDSA P-256 in the Secure Enclave | **CryptoKit / Security framework (OS)** |
+| Key generation on the device | Ed25519 | **CryptoKit (OS)** |
+| Mosh transport | AES-128-OCB3 (RFC 7253) authenticated encryption, the mosh protocol's cipher | **Our own code** for the OCB mode (ClackCore/Sources/ClackMosh/OCB.swift); the AES block cipher is **CommonCrypto (OS)**. The session key comes from mosh-server over the SSH connection. |
+| Decrypting passphrase-protected OpenSSH key files (import only) | bcrypt_pbkdf (Blowfish-based KDF), then AES-CTR/CBC/GCM | **Our own code** for bcrypt_pbkdf and Blowfish (ClackSSH/OpenSSHKeyCipher.swift, BlowfishTables.swift), SHA-512 from CryptoKit, AES from **CommonCrypto / CryptoKit (OS)**. Decryption only. |
+| Fingerprints, sync entry names | SHA-256 | **CryptoKit (OS)** |
+| Storage of keys/passwords | Keychain, optional iCloud Keychain | **Security framework (OS)** |
+| Compression (mosh) | zlib (not encryption) | OS libz |
+
+Notes:
+- swift-crypto on iOS re-exports Apple CryptoKit; its bundled BoringSSL copy is **not**
+  compiled into the app (checked in the build products: no CCryptoBoringSSL object).
+- No TLS/HTTPS code of our own; the app makes no HTTPS requests.
+- **Pending another lane**: RSA user keys may bring in swift-crypto's `_CryptoExtras`,
+  which on Apple platforms can pull BoringSSL into the binary. If that lands, add "RSA
+  signatures (PKCS#1 v1.5 with SHA-256/512), implemented by swift-crypto _CryptoExtras /
+  BoringSSL (bundled)" to the table, and re-check the build products. Keyboard-interactive
+  sign-in adds no algorithm.
+
+## Questions App Store Connect asks (facts for each)
+
+- Does the app use encryption? Yes (above).
+- Is it limited to exempt uses (e.g. only calling the OS's encryption, or only
+  authentication)? The facts: most primitives are the OS's, but the app implements
+  SSH and mosh protocols (open-source swift-nio-ssh, and our own mosh/OCB code) that
+  encrypt user data in transit, and includes our own OCB mode and bcrypt_pbkdf/Blowfish.
+  Whether that is "exempt" or needs documentation (for example a US BIS self-classification
+  report for mass-market encryption under 740.17(b)(1)) is the owner's legal call.
+- Is the encryption proprietary or non-standard? No: all algorithms are published
+  standards (RFC 4253/5656/8709/8731 for SSH, RFC 7253 for OCB, NIST FIPS 197 for AES,
+  OpenBSD bcrypt_pbkdf).
+- Is the app available in France? No (owner's decision), see above.

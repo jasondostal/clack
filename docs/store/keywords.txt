@@ -1,0 +1,1 @@
+sftp,shell,server,sysadmin,linux,unix,remote,console,tmux,devops,ed25519,secure enclave,keys,homelab
