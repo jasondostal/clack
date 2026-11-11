@@ -95,6 +95,12 @@ struct RootView: View {
             panel = .keys
         } else if LaunchOptions.settings {
             panel = .settings
+        } else if let files = LaunchOptions.files {
+            if LaunchOptions.isFlag(files) {
+                panel = .files(.demo)
+            } else if let host = hosts.host(matching: files) {
+                panel = .files(.host(host))
+            }
         }
         if let offer = LaunchOptions.saveOffer, let address = try? QuickConnectAddress.parse(offer) {
             saveOffer = HostProfile(name: address.hostname, hostname: address.hostname, port: address.port,

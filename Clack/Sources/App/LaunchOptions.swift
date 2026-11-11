@@ -16,6 +16,8 @@ import Foundation
 ///                                 meanwhile (predicted local echo, as over a slow
 ///                                 link); its history then shows the screenshot line
 ///     -demoPredictFlagged YES     with -demoEchoDelay: predictions are underlined
+///     -demoFiles YES              the file browser shows the in-memory demo tree
+///                                 for every host (no server)
 ///     -palette a|b                colour palette candidate (default a)
 ///     -predictionMode adaptive|always|never
 ///                                 the prediction setting, for this run only
@@ -88,6 +90,17 @@ import Foundation
 ///     -debugNoAutoResume YES      at launch, list stored mosh sessions on the hosts
 ///                                 screen instead of reopening the newest
 ///     -debugResumeTimeout <s>     how long a resume waits for the server (default 15)
+///     -debugFiles YES|<name>      open the file browser: the demo tree, or the saved
+///                                 host with that name (add -demoFiles YES for the
+///                                 demo tree under that host's name)
+///     -debugFilesPath <path>      file browser: go to this folder once connected
+///     -debugFilesHidden YES       file browser: show hidden files
+///     -debugFilesTransfer YES     file browser (demo tree): start downloads, so the
+///                                 transfer tray shows running and finished ones
+///     -debugFilesNewFolder YES    file browser: the new folder card
+///     -debugFilesDelete <name>    file browser: ask to delete that entry
+///     -debugFilesNotice YES       file browser (demo tree): try a folder without
+///                                 permission, so the problem notice shows
 ///     -debugSuspendExitAfter <s>  this long after launch: suspend every mosh session
 ///                                 as on going to the background, then exit(0), as if
 ///                                 iOS had ended the app there
@@ -109,6 +122,7 @@ enum LaunchOptions {
         return value > 0 ? value : nil
     }
     static var demoPredictFlagged: Bool { defaults.bool(forKey: "demoPredictFlagged") }
+    static var demoFiles: Bool { defaults.bool(forKey: "demoFiles") }
 
     #if DEBUG
     static var sampleHosts: Bool { defaults.bool(forKey: "debugSampleHosts") }
@@ -166,6 +180,13 @@ enum LaunchOptions {
         defaults.string(forKey: "debugType").map { Data($0.replacingOccurrences(of: "\\n", with: "\r").utf8) }
     }
     static var noAutoResume: Bool { defaults.bool(forKey: "debugNoAutoResume") }
+    static var files: String? { defaults.string(forKey: "debugFiles") }
+    static var filesPath: String? { defaults.string(forKey: "debugFilesPath") }
+    static var filesHidden: Bool { defaults.bool(forKey: "debugFilesHidden") }
+    static var filesTransfer: Bool { defaults.bool(forKey: "debugFilesTransfer") }
+    static var filesNewFolder: Bool { defaults.bool(forKey: "debugFilesNewFolder") }
+    static var filesDelete: String? { defaults.string(forKey: "debugFilesDelete") }
+    static var filesNotice: Bool { defaults.bool(forKey: "debugFilesNotice") }
     static var resumeTimeout: Double? {
         let value = defaults.double(forKey: "debugResumeTimeout")
         return value > 0 ? value : nil

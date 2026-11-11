@@ -24,6 +24,8 @@ targets:
         product: ClackSSH
       - package: ClackCore
         product: ClackMosh
+      - package: ClackCore
+        product: ClackSFTP
       - package: SwiftTerm
     # iCloud key-value storage (hosts, known hosts and settings sync). Keychain sync
     # (opt-in) needs no entitlement.
