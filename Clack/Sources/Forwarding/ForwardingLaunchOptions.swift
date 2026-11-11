@@ -13,11 +13,43 @@ import SwiftUI
 ///     -debugJumpPrompt hostkey|password
 ///                                 hosts list: the host key or password card as a jump
 ///                                 host's sign-in shows it (sample host, no server)
+///     -debugSeedRoute <host>,<jump host>
+///                                 make the saved host connect through the other (by name;
+///                                 with -debugSeedHost, for a run against real servers)
+///     -debugSeedForward <host>,<local port>,<destination host>,<destination port>
+///                                 give the saved host that one local forward (replaces its own)
 extension LaunchOptions {
     static var forwardsPanel: String? { UserDefaults.standard.string(forKey: "debugForwards") }
     static var forwardsDemo: Bool { UserDefaults.standard.bool(forKey: "debugForwardsDemo") }
     static var editorScroll: String? { UserDefaults.standard.string(forKey: "debugEditorScroll") }
     static var jumpPrompt: String? { UserDefaults.standard.string(forKey: "debugJumpPrompt") }
+    static var seedRoute: String? { UserDefaults.standard.string(forKey: "debugSeedRoute") }
+    static var seedForward: String? { UserDefaults.standard.string(forKey: "debugSeedForward") }
+}
+
+/// -debugSeedRoute and -debugSeedForward (after -debugSeedHost has saved the hosts).
+@MainActor
+enum ForwardingSeeding {
+    static func apply(to hosts: HostStore) {
+        if let spec = LaunchOptions.seedRoute {
+            let names = spec.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
+            if names.count == 2, var target = hosts.host(matching: names[0]), let jump = hosts.host(matching: names[1]) {
+                target.jumpHostID = jump.id
+                try? hosts.save(target)
+            } else {
+                NSLog("Clack: -debugSeedRoute wants host,jump host (both saved)")
+            }
+        }
+        if let spec = LaunchOptions.seedForward {
+            let parts = spec.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
+            if parts.count == 4, var target = hosts.host(matching: parts[0]), let local = Int(parts[1]), let remote = Int(parts[3]) {
+                target.forwards = [PortForward(localPort: local, destinationHost: parts[2], destinationPort: remote, label: "debug")]
+                try? hosts.save(target)
+            } else {
+                NSLog("Clack: -debugSeedForward wants host,local port,destination host,destination port")
+            }
+        }
+    }
 }
 
 /// A made-up live session for the forwards panel.

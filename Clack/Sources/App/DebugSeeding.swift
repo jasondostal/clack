@@ -53,6 +53,7 @@ enum DebugSeeding {
         if let spec = LaunchOptions.seedHost {
             await seedHost(spec, into: hosts)
         }
+        ForwardingSeeding.apply(to: hosts)
     }
 
     /// Example keys for the keys screens: placeholder text in the OpenSSH armour, never
