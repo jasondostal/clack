@@ -124,6 +124,14 @@ final class TerminalHost {
         view.layoutIfNeeded()
     }
 
+    /// The session is about to go off screen (while its view is still in the window):
+    /// note whether the keyboard is up, so it comes back up with the session.
+    func leavingScreen() {
+        guard let terminalView, terminalView.window != nil else { return }
+        coordinator.leavingScreen(keyboardUp: terminalView.isFirstResponder || controls.keyboardLent)
+        controls.keyboardLent = false
+    }
+
     private static var fallbackSize: CGSize {
         let screen = UIScreen.main.bounds.size
         // Portrait with the keyboard up, roughly; it re-fits once on screen.
@@ -135,7 +143,8 @@ final class TerminalHost {
     func previewLines(_ count: Int) -> [String] {
         guard let snapshot = terminalView?.terminalContentSnapshot(region: .viewport) else { return [] }
         let lines = snapshot.rows.map { row -> String in
-            var text = row.cells.map { $0.width == 0 ? "" : ($0.text.isEmpty ? " " : $0.text) }.joined()
+            // Cells never written to hold NUL, not a space: `isBlank` covers both.
+            var text = row.cells.map { $0.width == 0 ? "" : ($0.isBlank ? " " : $0.text) }.joined()
             while text.last == " " { text.removeLast() }
             return text
         }
@@ -239,10 +248,9 @@ struct TerminalViewRepresentable: UIViewRepresentable {
     }
 
     /// Off screen, not torn down: the session (and its terminal) lives on, out of sight.
+    /// (Whether the keyboard was up is noted earlier, by `TerminalHost.leavingScreen`:
+    /// by now the view has left the window and lost first responder.)
     static func dismantleUIView(_ uiView: TerminalContainerView, coordinator: Coordinator) {
-        if let terminal = uiView.terminal, terminal.superview === uiView {
-            coordinator.leavingScreen(keyboardUp: terminal.isFirstResponder)
-        }
         uiView.release()
     }
 

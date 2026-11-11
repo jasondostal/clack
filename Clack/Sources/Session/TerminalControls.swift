@@ -96,6 +96,9 @@ final class TerminalControls: ObservableObject {
     /// The working directory the shell last reported (OSC 7), as reported: Files
     /// starts there.
     var workingDirectory: String?
+    /// A panel over the terminal (the session menu) put the keyboard away and means to
+    /// bring it back: leaving the session meanwhile counts it as up.
+    var keyboardLent = false
     private var readoutHide: DispatchWorkItem?
     private var observers: [NSObjectProtocol] = []
 

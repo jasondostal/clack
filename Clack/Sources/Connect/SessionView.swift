@@ -212,6 +212,7 @@ final class SessionController: ObservableObject, Identifiable {
             lastShown = Date()
             if attention != nil { attention = nil }
         } else {
+            terminal.leavingScreen()
             noteQuestions()
         }
     }
@@ -516,6 +517,17 @@ private struct SessionContent: View {
         filesPanel = controller.filesPanel(workingDirectory: Self.debugWorkingDirectory)
     }
 
+    /// Files opened from the menu, which had put the keyboard away: back up with the terminal.
+    private func keyboardBackAfterFiles() {
+        let controls = controller.controls
+        guard controls.keyboardLent else { return }
+        controls.keyboardLent = false
+        DispatchQueue.main.async {
+            guard let view = controls.view, view.window != nil else { return }
+            _ = view.becomeFirstResponder()
+        }
+    }
+
     /// Ending a live session asks once (it isn't on its way out by itself); a session
     /// that is already over closes at once.
     private func requestEnd() {
@@ -551,7 +563,7 @@ private struct SessionContent: View {
             #if DEBUG
             .task { await applyDebugMenu() }
             #endif
-            .sheet(item: $filesPanel) { panel in
+            .sheet(item: $filesPanel, onDismiss: keyboardBackAfterFiles) { panel in
                 FileBrowserView(target: panel.target, handoff: panel.handoff)
                     .environment(\.palette, p)
                     .presentationBackground(p.canvas.color)
@@ -616,15 +628,18 @@ final class SessionMenu: ObservableObject {
         self.controls = controls
         let view = controls.view
         keyboardWasUp = view?.isFirstResponder ?? false
+        controls.keyboardLent = keyboardWasUp
         if keyboardWasUp { _ = view?.resignFirstResponder() }
         isOpen = true
     }
 
-    /// `keyboardBack` false: something else takes over (Files, another session).
+    /// `keyboardBack` false: something else takes over (Files, another session, the
+    /// hosts screen); the keyboard stays lent, so it comes back with this session.
     func close(keyboardBack: Bool = true) {
         guard isOpen else { return }
         isOpen = false
         guard keyboardBack, keyboardWasUp else { return }
+        controls?.keyboardLent = false
         keyboardWasUp = false
         DispatchQueue.main.async { [weak self] in
             guard let view = self?.controls?.view, view.window != nil else { return }

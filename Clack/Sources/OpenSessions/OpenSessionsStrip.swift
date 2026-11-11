@@ -60,10 +60,20 @@ struct OpenSessionCard: View {
     let paused: Bool
     let open: () -> Void
     let end: () -> Void
+    /// The preview's lines, read again every couple of seconds while the hosts screen is up.
+    @State private var lines: [String] = []
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.palette) private var p
 
     private var needsYou: Bool { summary.attention?.isQuestion == true }
+
+    private func refreshPreview() async {
+        while !Task.isCancelled {
+            let latest = terminal.previewLines(typeSize.isAccessibilitySize ? 2 : 3)
+            if latest != lines { lines = latest }
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+        }
+    }
 
     var body: some View {
         Button(action: open) {
@@ -119,8 +129,7 @@ struct OpenSessionCard: View {
     /// The last lines of its screen, in the terminal's colours, refreshed every few
     /// seconds while the hosts screen is up.
     private var preview: some View {
-        TimelineView(.animation(minimumInterval: 2, paused: paused)) { _ in
-            let lines = terminal.previewLines(typeSize.isAccessibilitySize ? 2 : 3)
+        Group {
             VStack(alignment: .leading, spacing: 1) {
                 ForEach(Array((lines.isEmpty ? [" "] : lines).enumerated()), id: \.offset) { _, line in
                     Text(verbatim: line.isEmpty ? " " : line)
@@ -138,6 +147,11 @@ struct OpenSessionCard: View {
             .overlay(RoundedRectangle(cornerRadius: Radius.badge + 2, style: .continuous)
                 .strokeBorder(p.stroke.color.opacity(0.7), lineWidth: 1))
             .accessibilityHidden(true)
+        }
+        // Not while a session is on screen over the hosts list.
+        .task(id: paused) {
+            guard !paused else { return }
+            await refreshPreview()
         }
     }
 }
