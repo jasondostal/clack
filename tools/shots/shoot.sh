@@ -155,6 +155,28 @@ for P in $PALETTES; do
     shoot files-notice -debugFiles YES -debugFilesNotice YES
     shoot files-xl -debugFiles YES "${XL[@]}"
 
+    # --- Snippets (see Clack/Sources/Snippets/SnippetLaunchOptions.swift) ---
+    # Empty first (no sample snippets yet): the session panel and the list.
+    shoot snippets-picker-empty -demo YES -debugSampleSnippets NO -debugSnippetPicker YES
+    shoot snippets-list-empty -debugSampleSnippets NO -debugSnippets YES
+    # The session panel (sample snippets), searching it, landscape, largest text; one sent.
+    shoot snippets-picker -demo YES -debugSnippetPicker YES
+    shoot snippets-search -demo YES -debugSnippetSearch apt
+    shoot snippets-picker-landscape -demo YES -debugOrientation landscape -debugSnippetPicker YES
+    shoot snippets-picker-xl -demo YES -debugSnippetPicker YES "${XL[@]}"
+    shoot snippets-sent -demo YES -debugSnippetSend 'disk space'
+    # New snippet and the list, opened from the session's panel (no need to leave it).
+    shoot snippets-picker-new -demo YES -debugSnippetPicker new
+    shoot snippets-picker-manage -demo YES -debugSnippetPicker manage
+    # The list (Hosts > More > Snippets), reordering, a delete, the editor and its problems.
+    shoot snippets-list -debugSampleHosts YES -debugSnippets YES
+    shoot snippets-reorder -debugSnippets YES -debugSnippetReorder YES
+    shoot snippets-delete -debugSnippetDelete 'disk space'
+    shoot snippets-editor -debugSnippetEditor 'update packages'
+    shoot snippets-editor-new -debugSnippetEditor YES
+    shoot snippets-editor-oversize -debugSnippetEditor YES -debugSnippetBody oversize
+    shoot snippets-editor-empty -debugSnippetEditor YES -debugSnippetSave YES
+
     # --- Phase 2: terminal ---
     # Something on the clipboard so the paste key shows enabled.
     printf 'ls -la' | xcrun simctl pbcopy "$DEVICE"
