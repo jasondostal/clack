@@ -43,6 +43,11 @@ struct SuspendedSession: Codable, Equatable, Identifiable, Sendable {
     var snapshot: Data
     var cols: Int
     var rows: Int
+    /// Its position among the sessions open when it was suspended, and whether it was the
+    /// one on screen (several can be open; after a cold launch they come back in this
+    /// order, that one on screen). nil in records from before there could be several.
+    var order: Int? = nil
+    var wasOnScreen: Bool? = nil
 
     var endpoint: String { HostKeyTrust.endpoint(hostname: host.hostname, port: host.port, username: host.username) }
 }
