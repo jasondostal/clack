@@ -101,17 +101,29 @@ final class HostConnector {
 
     func connect(_ host: HostProfile, size: TerminalSize) async throws -> any TerminalTransport {
         let connect = carriers.connect(for: host.carrier)
+        return try await signIn(host) { credential, known, validate in
+            try await connect(host, credential, size, known, validate)
+        }
+    }
+
+    /// The sign-in loop every kind of connection to `host` shares (the terminal, the
+    /// file browser): resolve the credential, call `open` with it and the host key
+    /// check, and ask again after a rejected password or passphrase.
+    func signIn<Connection>(
+        _ host: HostProfile,
+        open: (_ credential: Credential, _ knownHostKey: HostKey?, _ validateHostKey: @escaping HostKeyValidator) async throws -> Connection
+    ) async throws -> Connection {
         var failure: String?
         while true {
             let attempt = try await resolve(host, failure: failure)
             onStep?(.connecting)
             do {
-                let transport = try await connect(
-                    host, attempt.credential, size,
+                let connection = try await open(
+                    attempt.credential,
                     knownHosts.key(hostname: host.hostname, port: host.port),
                     hostKeyValidator(for: host))
                 await keep(attempt, host: host)
-                return transport
+                return connection
             } catch TransportError.authFailed(let reason)
                         where attempt.secret != nil && AuthFailure.isWrongSecret(reason, kind: attempt.secret!.kind) {
                 typedSecret = nil
