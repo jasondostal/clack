@@ -85,7 +85,7 @@ struct CredentialPromptView: View {
                     if let failure = request.failure {
                         Label(failure, systemImage: "exclamationmark.triangle.fill")
                             .font(.footnote)
-                            .foregroundStyle(Color(red: 1, green: 0.55, blue: 0.5))
+                            .foregroundStyle(Palette.current.error.color)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     SecureField(title, text: $secret)
@@ -103,6 +103,7 @@ struct CredentialPromptView: View {
                     }
                     HStack(spacing: 12) {
                         Button { answer(nil) } label: { Text("Cancel").padding(.horizontal, 6) }
+                            .tint(Palette.current.textSecondary.color)
                             .buttonStyle(.bordered)
                         Button(action: submit) {
                             Text("Connect").frame(maxWidth: .infinity).foregroundStyle(.black)
@@ -113,7 +114,7 @@ struct CredentialPromptView: View {
                     .controlSize(.large)
                 }
                 .padding(18)
-                .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.11)))
+                .background(RoundedRectangle(cornerRadius: 14).fill(Palette.current.surface.color))
                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.1)))
                 .frame(maxWidth: 480)
                 .padding(20)

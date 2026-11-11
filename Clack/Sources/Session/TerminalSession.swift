@@ -44,6 +44,9 @@ final class TerminalSession: ObservableObject {
     @Published private(set) var predictionMode: PredictionMode
     /// True once the session has been running at least once (for "save this host?").
     private(set) var hasRun = false
+    /// How long the last run lasted, once it has ended (the ended card).
+    @Published private(set) var lastRunDuration: TimeInterval?
+    private var runStartedAt: Date?
     let title: String
 
     private let factory: TransportFactory
@@ -201,6 +204,7 @@ final class TerminalSession: ObservableObject {
         stalledSince = nil
         endPredictions()
         if case .ended = state { return }
+        noteRunEnded()
         state = .ended(failure: nil)
     }
 
@@ -211,6 +215,7 @@ final class TerminalSession: ObservableObject {
         attempt += 1
         let current = attempt
         stalledSince = nil
+        lastRunDuration = nil
         state = .connecting
         connectTask = Task { [weak self, factory] in
             do {
@@ -237,6 +242,7 @@ final class TerminalSession: ObservableObject {
         self.transport = transport
         state = .running
         hasRun = true
+        runStartedAt = Date()
         predictionGate.reset()
 
         // Serial writer: one task, awaiting each write before the next.
@@ -313,8 +319,14 @@ final class TerminalSession: ObservableObject {
             self.endPredictions()
             // A stream that finishes without `.closed` is treated as a clean exit.
             let error: Error? = closedError ?? nil
+            self.noteRunEnded()
             self.state = .ended(failure: error.map(Self.describe))
         }
+    }
+
+    private func noteRunEnded() {
+        if let runStartedAt { lastRunDuration = Date().timeIntervalSince(runStartedAt) }
+        runStartedAt = nil
     }
 
     static func describe(_ error: Error) -> String {

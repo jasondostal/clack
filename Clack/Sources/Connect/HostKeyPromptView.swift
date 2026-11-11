@@ -20,7 +20,7 @@ struct HostKeyPromptView: View {
                         unknown
                     }
                 }
-                .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.11)))
+                .background(RoundedRectangle(cornerRadius: 14).fill(Palette.current.surface.color))
                 .clipShape(RoundedRectangle(cornerRadius: 14))
                 .overlay(RoundedRectangle(cornerRadius: 14)
                     .stroke(request.isChange ? Color.red : Color.white.opacity(0.1), lineWidth: request.isChange ? 2 : 1))
@@ -47,6 +47,7 @@ struct HostKeyPromptView: View {
                 .foregroundStyle(.white.opacity(0.5))
             HStack(spacing: 12) {
                 Button { answer(false) } label: { Text("Cancel").padding(.horizontal, 6) }
+                            .tint(Palette.current.textSecondary.color)
                     .buttonStyle(.bordered)
                 Button { answer(true) } label: {
                     Text("Trust and connect").frame(maxWidth: .infinity).foregroundStyle(.black)
@@ -93,7 +94,7 @@ struct HostKeyPromptView: View {
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.9))
                 KeyBlock(caption: "Trusted before", key: previous, tint: .white.opacity(0.75))
-                KeyBlock(caption: "Presented now", key: request.presented, tint: Color(red: 1, green: 0.55, blue: 0.5))
+                KeyBlock(caption: "Presented now", key: request.presented, tint: Palette.current.error.color)
 
                 Button { answer(false) } label: {
                     Text("Don't connect").font(.headline).frame(maxWidth: .infinity)
