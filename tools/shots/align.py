@@ -8,7 +8,10 @@ real copy), and compares them pixel by pixel left of the cursor, searching small
 vertical/horizontal shifts. It also counts caret-coloured pixels anywhere else
 on the cursor's row (a stray second caret).
 
-    tools/shots/align.py tools/shots/out/predict-portrait.png [--flagged]
+    tools/shots/align.py tools/shots/out/a-predict-portrait.png [--flagged] [--palette a|b]
+
+The caret colour is the palette's accent (Clack/Sources/Design/Palette.swift);
+--palette picks it (default: from the file name's a-/b- prefix, else a).
 
 Needs numpy and Pillow.
 """
@@ -17,14 +20,27 @@ import sys
 import numpy as np
 from PIL import Image
 
-CARET = np.array([102, 217, 143])  # TerminalViewRepresentable's caretColor
+import os
+
+# The caret is the palette accent (Palette.swift: graphite / slate).
+ACCENTS = {"a": [0xFF, 0x6A, 0x2C], "b": [0x5C, 0xB2, 0xFF]}
 
 path = sys.argv[1]
 flagged = "--flagged" in sys.argv
+palette = sys.argv[sys.argv.index("--palette") + 1] if "--palette" in sys.argv else (
+    os.path.basename(path)[0] if os.path.basename(path)[:2] in ("a-", "b-") else "a")
+CARET = np.array(ACCENTS[palette])
 rgb = np.asarray(Image.open(path).convert("RGB")).astype(int)
 gray = rgb.mean(axis=2)
 
 caret = (np.abs(rgb - CARET).sum(axis=2) < 40)
+# The key row's esc legend is accent-coloured too: only look above the row's plate
+# (the first row whose left edge is the plate colour, below the top quarter).
+PLATES = {"a": [0x16, 0x14, 0x12], "b": [0x11, 0x18, 0x20]}
+plate = np.abs(rgb[:, 6] - np.array(PLATES[palette])).sum(axis=1) < 6
+plate[: rgb.shape[0] // 4] = False
+if plate.any():
+    caret[int(np.nonzero(plate)[0][0]):] = False
 ys, xs = np.nonzero(caret)
 if len(ys) == 0:
     sys.exit("no caret-coloured pixels: predicted cursor not shown")

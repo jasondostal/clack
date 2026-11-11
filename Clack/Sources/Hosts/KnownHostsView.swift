@@ -2,91 +2,115 @@ import SwiftUI
 import UIKit
 
 /// Trusted server keys: host:port, algorithm, fingerprint; forget one to be asked
-/// about its key again on the next connection.
+/// about its key again on the next connection. A panel in the app's style.
 struct KnownHostsView: View {
     var store: KnownHostsStore = .shared
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.palette) private var p
     @State private var entries: [KnownHostEntry] = []
-    @State private var pendingForget: KnownHostEntry?
+    @State private var loaded = false
+    @State private var confirmation: ConfirmationRequest?
     @State private var errorMessage: String?
 
     var body: some View {
-        NavigationStack {
-            List {
-                if entries.isEmpty {
-                    Text("No trusted host keys yet. A server's key is added here the first time you trust it.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    Section {
-                        ForEach(entries) { entry in
+        PanelScaffold(title: "Known hosts", close: { dismiss() }) {
+            Color.clear.frame(width: 44, height: 44)
+        } content: {
+            if entries.isEmpty {
+                if loaded {
+                    EmptyCard(symbol: "checkmark.shield", title: "No trusted host keys yet",
+                              message: "A server's key is added here the first time you check and trust it.")
+                }
+            } else {
+                PanelSection("Trusted server keys") {
+                    VStack(spacing: 0) {
+                        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                            if index > 0 { CardDivider() }
                             row(entry)
-                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                    Button(role: .destructive) { pendingForget = entry } label: {
-                                        Label("Forget", systemImage: "trash")
-                                    }
-                                }
-                                .contextMenu {
-                                    Button { UIPasteboard.general.string = entry.key.fingerprint } label: {
-                                        Label("Copy fingerprint", systemImage: "doc.on.doc")
-                                    }
-                                    Button(role: .destructive) { pendingForget = entry } label: {
-                                        Label("Forget", systemImage: "trash")
-                                    }
-                                }
                         }
-                    } footer: {
-                        Text("Swipe to forget a host. The next connection to it asks you to check its key again.")
                     }
+                    .cardBackground()
                 }
             }
-            .listStyle(.insetGrouped)
-            .navigationTitle("Known hosts")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel("Close")
-                }
+            SectionNote("Each connection checks the server's key against this list, and warns if it changed. Forget a host after its server was reinstalled, to be asked again.",
+                        symbol: "checkmark.shield")
+        }
+        .confirmationPanel($confirmation)
+        .alert("Couldn't forget", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(errorMessage ?? "") }
+        .task {
+            entries = store.all()
+            loaded = true
+            #if DEBUG
+            if let host = LaunchOptions.forgetHost, let entry = entries.first(where: { $0.hostname == host }) {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                confirmForget(entry)
             }
-            .confirmationDialog(
-                "Forget \(pendingForget.map(endpoint) ?? "host")?",
-                isPresented: Binding(get: { pendingForget != nil }, set: { if !$0 { pendingForget = nil } }),
-                titleVisibility: .visible,
-                presenting: pendingForget
-            ) { entry in
-                Button("Forget host key", role: .destructive) { forget(entry) }
-            } message: { _ in
-                Text("The next connection asks you to trust its key again.")
-            }
-            .alert("Couldn't forget", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
-                Button("OK", role: .cancel) {}
-            } message: { Text(errorMessage ?? "") }
-            .onAppear { entries = store.all() }
+            #endif
         }
     }
 
     private func row(_ entry: KnownHostEntry) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(endpoint(entry))
-                .font(.system(size: 15, weight: .medium, design: .monospaced))
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Text(entry.key.algorithm)
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(.secondary)
-            Text(entry.key.fingerprint)
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .textSelection(.enabled)
+        HStack(alignment: .top, spacing: Space.m) {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text(Self.endpoint(entry))
+                    .font(Typeface.mono(15, .medium, relativeTo: .body))
+                    .foregroundStyle(p.text.color)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                Text(entry.key.algorithm)
+                    .font(Typeface.mono(10, .bold, relativeTo: .caption2))
+                    .tracking(0.6)
+                    .foregroundStyle(p.textSecondary.color)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2.5)
+                    .background(RoundedRectangle(cornerRadius: Radius.badge, style: .continuous).fill(p.raised.color))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.badge, style: .continuous).strokeBorder(p.stroke.color, lineWidth: 1))
+                Text(verbatim: entry.key.fingerprint)
+                    .font(Typeface.mono(12, relativeTo: .caption))
+                    .foregroundStyle(p.textSecondary.color)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            Spacer(minLength: 0)
+            Button { confirmForget(entry) } label: { Image(systemName: "trash") }
+                .buttonStyle(IconButtonStyle())
+                .accessibilityLabel("Forget \(Self.endpoint(entry))")
+                .padding(.top, -Space.xs)
+                .padding(.trailing, -Space.s)
         }
-        .padding(.vertical, 2)
+        .padding(.leading, Space.l)
+        .padding(.trailing, Space.m)
+        .padding(.vertical, Space.m)
+        .contentShape(Rectangle())
+        .contextMenu {
+            Button { UIPasteboard.general.string = entry.key.fingerprint } label: {
+                Label("Copy fingerprint", systemImage: "doc.on.doc")
+            }
+            Button(role: .destructive) { confirmForget(entry) } label: {
+                Label("Forget", systemImage: "trash")
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAction(named: "Copy fingerprint") { UIPasteboard.general.string = entry.key.fingerprint }
+        .accessibilityAction(named: "Forget") { confirmForget(entry) }
     }
 
-    private func endpoint(_ entry: KnownHostEntry) -> String {
-        // Always show the port here: the list is about host:port pairs.
+    /// Always with the port: the list is about host:port pairs.
+    static func endpoint(_ entry: KnownHostEntry) -> String {
         entry.hostname.contains(":") ? "[\(entry.hostname)]:\(entry.port)" : "\(entry.hostname):\(entry.port)"
+    }
+
+    private func confirmForget(_ entry: KnownHostEntry) {
+        confirmation = ConfirmationRequest(
+            title: "Forget \(Self.endpoint(entry))?",
+            message: "The next connection to it asks you to check and trust its key again.",
+            detailCaption: "Trusted key",
+            detail: [entry.key.algorithm, entry.key.fingerprint],
+            confirmTitle: "Forget key", confirmSymbol: "trash", destructive: true,
+            confirm: { forget(entry) })
     }
 
     private func forget(_ entry: KnownHostEntry) {

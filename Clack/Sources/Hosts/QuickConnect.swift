@@ -57,103 +57,124 @@ struct QuickConnectAddress: Equatable {
     }
 }
 
-/// Connect once to user@host[:port] without saving a host first.
+/// Connect once to user@host[:port] without saving a host first. A panel in the
+/// app's style: X closes, Connect connects (once the address parses).
 struct QuickConnectView: View {
     var initialText = ""
     let connect: (HostProfile) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.palette) private var p
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var text = ""
     @State private var carrier: Carrier = .ssh
+    @State private var usesKey = false
     @State private var keyID: UUID?
     @State private var keys: [StoredKeyInfo] = []
     @State private var loaded = false
-    @FocusState private var focused: Bool
+    @State private var triedConnect = false
+    @FocusState private var focus: Field?
+
+    enum Field: Hashable { case address }
 
     private var parsed: Result<QuickConnectAddress, Error> {
         Result { try QuickConnectAddress.parse(text) }
     }
 
+    private var address: QuickConnectAddress? { try? parsed.get() }
+
+    /// The parse problem, once there is something to judge: after Connect, after
+    /// leaving the field, or as soon as the text has an @ (the user part is done).
+    private var problem: String? {
+        guard !text.isEmpty, case .failure(let error) = parsed else { return nil }
+        guard triedConnect || focus != .address || text.contains("@") else { return nil }
+        return error.localizedDescription
+    }
+
+    private var canConnect: Bool { address != nil && (!usesKey || keyID != nil) }
+
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("user@host[:port]", text: $text)
-                        .font(.system(.body, design: .monospaced))
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .focused($focused)
-                        .submitLabel(.go)
-                        .onSubmit(go)
-                } footer: {
-                    if !text.isEmpty, case .failure(let error) = parsed {
-                        Text(error.localizedDescription).foregroundStyle(.orange)
-                    } else {
-                        // verbatim: a literal would turn user@host into a mail link.
-                        Text(verbatim: "e.g. root@192.168.1.1, pi@raspberrypi.local:2222, admin@[fd00::1]")
-                    }
-                }
-
-                Section {
-                    CarrierPicker(carrier: $carrier)
-                } footer: {
-                    Text(CarrierPicker.note)
-                }
-
-                Section {
-                    Picker("Sign in with", selection: $keyID) {
-                        Text("Password").tag(UUID?.none)
-                        ForEach(keys) { key in Text(key.name).tag(UUID?.some(key.id)) }
-                    }
-                } footer: {
-                    Text(keyID == nil ? "You'll be asked for the password. It isn't saved."
-                                      : "Uses the key from Keys.")
+        PanelScaffold(title: "Quick connect", close: { dismiss() }) {
+            Button("Connect", action: go)
+                .buttonStyle(KeycapButtonStyle(kind: .primary, compact: true))
+                .disabled(!canConnect)
+                .padding(.trailing, Space.s)
+        } content: {
+            PanelSection("Address") {
+                PanelField(label: "User and host", text: $text, placeholder: "user@host[:port]", mono: true,
+                           keyboard: .URL, field: Field.address, focus: $focus, problem: problem,
+                           hint: "e.g. root@192.168.1.1, pi@raspberrypi.local:2222, admin@[fd00::1]",
+                           submit: .go) { go() }
+                if let address {
+                    parsedSummary(address)
                 }
             }
-            .navigationTitle("Quick connect")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel("Close")
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Connect", action: go)
-                        .disabled((try? parsed.get()) == nil)
+            PanelSection("Connect with") {
+                ChoiceTiles(options: [
+                    .init(value: Carrier.ssh, title: "SSH", detail: "Works with any SSH server. Drops when the network changes.",
+                          symbol: "point.3.connected.trianglepath.dotted"),
+                    .init(value: Carrier.mosh, title: "Mosh", detail: "Survives sleep and network changes. Needs mosh on the server.",
+                          symbol: "antenna.radiowaves.left.and.right"),
+                ], selection: $carrier)
+            }
+            PanelSection("Sign in with") {
+                ChoiceTiles(options: [
+                    .init(value: false, title: "Password", detail: "Asked for when connecting. Not saved.",
+                          symbol: "ellipsis.rectangle"),
+                    .init(value: true, title: "Key", detail: keys.isEmpty ? "Import one in Keys first." : "A key from Keys.",
+                          symbol: "key.horizontal"),
+                ], selection: $usesKey)
+                if usesKey {
+                    KeyPicker(keys: keys, keyID: $keyID, problem: triedConnect && keyID == nil)
                 }
             }
-            .task {
-                guard !loaded else { return }
-                loaded = true
-                text = initialText
-                keys = (try? await CredentialStore.shared.listKeys()) ?? []
-                focused = true
-            }
+            SectionNote("Nothing is saved. If the session works, the hosts list offers to save it.", symbol: "info.circle")
         }
+        .task {
+            guard !loaded else { return }
+            loaded = true
+            text = initialText
+            keys = (try? await CredentialStore.shared.listKeys()) ?? []
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            focus = .address
+        }
+    }
+
+    /// What will be used, in words: so a typo shows before connecting.
+    private func parsedSummary(_ address: QuickConnectAddress) -> some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.xs))
+                                                  : AnyLayout(HStackLayout(spacing: Space.s))
+        return layout {
+            summaryChip("user", address.username)
+            summaryChip("host", address.hostname)
+            summaryChip("port", String(address.port))
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("User \(address.username), host \(address.hostname), port \(address.port)")
+    }
+
+    private func summaryChip(_ label: String, _ value: String) -> some View {
+        HStack(spacing: 5) {
+            Text(label).foregroundStyle(p.textSecondary.color)
+            Text(value).foregroundStyle(p.text.color).lineLimit(1).truncationMode(.middle)
+        }
+        .font(Typeface.mono(12, .medium, relativeTo: .caption))
+        .padding(.horizontal, Space.s)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: Radius.badge, style: .continuous).fill(p.surface.color))
+        .overlay(RoundedRectangle(cornerRadius: Radius.badge, style: .continuous).strokeBorder(p.stroke.color, lineWidth: 1))
     }
 
     private func go() {
-        guard case .success(let address) = parsed else { return }
+        guard canConnect, case .success(let address) = parsed else {
+            triedConnect = true
+            Haptics.warning()
+            return
+        }
         let host = HostProfile(name: address.hostname, hostname: address.hostname, port: address.port,
-                               username: address.username, auth: keyID.map { .key(id: $0) } ?? .password,
+                               username: address.username, auth: usesKey ? .key(id: keyID!) : .password,
                                carrier: carrier)
         connect(host)
         dismiss()
-    }
-}
-
-/// SSH or mosh, shared by the host editor and quick connect.
-struct CarrierPicker: View {
-    @Binding var carrier: Carrier
-
-    static let note = "Mosh survives sleep and network changes; it needs mosh installed on the server."
-
-    var body: some View {
-        Picker("Connection", selection: $carrier) {
-            Text("SSH").tag(Carrier.ssh)
-            Text("Mosh").tag(Carrier.mosh)
-        }
-        .pickerStyle(.segmented)
     }
 }

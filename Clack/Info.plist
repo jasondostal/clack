@@ -24,6 +24,15 @@
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Clack connects to SSH and mosh servers on your local network.</string>
+	<key>UIAppFonts</key>
+	<array>
+		<string>JetBrainsMonoNL-Regular.ttf</string>
+		<string>JetBrainsMonoNL-Italic.ttf</string>
+		<string>JetBrainsMonoNL-Bold.ttf</string>
+		<string>JetBrainsMonoNL-BoldItalic.ttf</string>
+		<string>JetBrainsMonoNL-Medium.ttf</string>
+		<string>JetBrainsMonoNL-SemiBold.ttf</string>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>

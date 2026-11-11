@@ -3,16 +3,21 @@ import SwiftUI
 
 struct HostListView: View {
     @EnvironmentObject private var hosts: HostStore
+    @EnvironmentObject private var activity: HostActivityStore
     let openSession: (SessionTarget) -> Void
     /// The panel (sheet) on screen. Owned by the root so launch options can open one.
     @Binding var panel: Panel?
     /// A quick-connect host that worked, offered for saving.
     @Binding var saveOffer: HostProfile?
 
-    @State private var pendingDelete: HostProfile?
+    @State private var confirmation: ConfirmationRequest?
     @State private var errorMessage: String?
+    /// Reordering: cards show drag handles, a tap no longer connects.
+    @State private var reordering = false
     /// Opened once the quick-connect panel has finished closing.
     @State private var pendingSession: SessionTarget?
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.palette) private var p
 
     enum Panel: Identifiable {
         case newHost
@@ -22,6 +27,7 @@ struct HostListView: View {
         case quickConnect(prefill: String)
         case keys
         case knownHosts
+        case settings
 
         var id: String {
             switch self {
@@ -31,32 +37,37 @@ struct HostListView: View {
             case .quickConnect: return "quick"
             case .keys: return "keys"
             case .knownHosts: return "known"
+            case .settings: return "settings"
             }
         }
     }
 
     var body: some View {
-        NavigationStack {
+        Group {
+            if hosts.hosts.isEmpty && saveOffer == nil {
+                GeometryReader { geometry in
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            header
+                            Spacer(minLength: Space.xl)
+                            EmptyHostsView(addHost: { panel = .newHost },
+                                           quickConnect: { panel = .quickConnect(prefill: "") },
+                                           demo: { openSession(.demo) })
+                            Spacer(minLength: Space.xl)
+                            Spacer(minLength: 0)
+                        }
+                        // Fill the screen so the empty state sits a little above the middle.
+                        .frame(minHeight: geometry.size.height)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                }
+            } else {
+                list
+            }
+        }
+        .canvasBackground()
+        .sheet(item: $panel, onDismiss: openPendingSession) { panel in
             Group {
-                if hosts.hosts.isEmpty && saveOffer == nil {
-                    empty
-                } else {
-                    list
-                }
-            }
-            .navigationTitle("Hosts")
-            .toolbar {
-                ToolbarItemGroup(placement: .topBarLeading) {
-                    Button { panel = .keys } label: { Label("Keys", systemImage: "key") }
-                    Button { panel = .knownHosts } label: { Label("Known hosts", systemImage: "checkmark.shield") }
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button { openSession(.demo) } label: { Label("Demo session", systemImage: "terminal") }
-                    Button { panel = .quickConnect(prefill: "") } label: { Label("Quick connect", systemImage: "bolt") }
-                    Button { panel = .newHost } label: { Label("Add host", systemImage: "plus") }
-                }
-            }
-            .sheet(item: $panel, onDismiss: openPendingSession) { panel in
                 switch panel {
                 case .newHost: HostEditorView(original: nil)
                 case .editHost(let host): HostEditorView(original: host)
@@ -65,23 +76,17 @@ struct HostListView: View {
                     QuickConnectView(initialText: prefill) { pendingSession = .quick($0) }
                 case .keys: KeyListView()
                 case .knownHosts: KnownHostsView()
+                case .settings: SettingsView()
                 }
             }
-            .confirmationDialog(
-                "Delete \(pendingDelete?.name ?? "host")?",
-                isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
-                titleVisibility: .visible,
-                presenting: pendingDelete
-            ) { host in
-                Button("Delete host", role: .destructive) { delete(host) }
-            } message: { _ in
-                Text("Its saved password is deleted too. Imported keys stay in Keys.")
-            }
-            .alert("Couldn't save", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(errorMessage ?? "")
-            }
+            .environment(\.palette, p)
+            .presentationBackground(p.canvas.color)
+        }
+        .confirmationPanel($confirmation)
+        .alert("Couldn't save", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(errorMessage ?? "")
         }
     }
 
@@ -91,79 +96,208 @@ struct HostListView: View {
         openSession(target)
     }
 
+    // MARK: Header
+
+    /// Title, the one primary action (add), and everything else behind one labelled menu.
+    private var header: some View {
+        HStack(alignment: .center, spacing: Space.xs) {
+            Text("Hosts")
+                .font(.largeTitle.weight(.bold))
+                .foregroundStyle(p.text.color)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: Space.s)
+            if reordering {
+                Button("Done") { withAnimation(Motion.animation(reduceMotion: Motion.reduceMotion)) { reordering = false } }
+                    .buttonStyle(KeycapButtonStyle(kind: .primary, compact: true))
+                    .padding(.trailing, Space.s)
+                    .accessibilityHint("Stops reordering")
+            } else {
+            Menu {
+                Button { panel = .quickConnect(prefill: "") } label: { Label("Quick connect", systemImage: "bolt") }
+                Button { openSession(.demo) } label: { Label("Demo session", systemImage: "terminal") }
+                Divider()
+                Button { panel = .keys } label: { Label("Keys", systemImage: "key") }
+                Button { panel = .knownHosts } label: { Label("Known hosts", systemImage: "checkmark.shield") }
+                Button { panel = .settings } label: { Label("Settings", systemImage: "gearshape") }
+                if hosts.hosts.count > 1 {
+                    Divider()
+                    Button { withAnimation(Motion.animation(reduceMotion: Motion.reduceMotion)) { reordering = true } } label: {
+                        Label("Reorder hosts", systemImage: "arrow.up.arrow.down")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+            }
+            .buttonStyle(IconButtonStyle())
+            .accessibilityLabel("More")
+            .accessibilityHint("Quick connect, demo session, keys, known hosts, settings and reordering")
+            Button { panel = .newHost } label: { Image(systemName: "plus") }
+                .buttonStyle(IconButtonStyle(prominent: true))
+                .accessibilityLabel("Add host")
+            }
+        }
+        .padding(.leading, Space.gutter)
+        .padding(.trailing, Space.s)
+        .padding(.top, Space.s)
+        .padding(.bottom, Space.xs)
+    }
+
+    /// Looks like a prompt waiting for an address; opens quick connect.
+    private var quickConnectBar: some View {
+        Button { panel = .quickConnect(prefill: "") } label: {
+            HStack(spacing: Space.s) {
+                Image(systemName: "bolt.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(p.accent.color)
+                Text("Quick connect")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(p.text.color)
+                Spacer(minLength: Space.s)
+                if !typeSize.isAccessibilitySize {
+                    Text("user@host")
+                        .font(Typeface.mono(14, relativeTo: .subheadline))
+                        .foregroundStyle(p.textTertiary.color)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.vertical, Space.s)
+            .padding(.horizontal, Space.m)
+            .frame(minHeight: 48)
+            .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(p.surface.color))
+            .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+                .strokeBorder(p.stroke.color, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressDimStyle())
+        .accessibilityLabel("Quick connect")
+        .accessibilityHint("Connect once to user at host without saving it")
+    }
+
+    // MARK: List
+
     private var list: some View {
         List {
-            if let offer = saveOffer {
-                Section { saveOfferRow(offer) }
+            Group {
+                header
+                if reordering {
+                    SectionNote("Drag a card by its handle to move it. Done when finished.", symbol: "arrow.up.arrow.down")
+                        .padding(.horizontal, Space.gutter)
+                        .padding(.bottom, Space.s)
+                } else {
+                    quickConnectBar
+                        .padding(.horizontal, Space.gutter)
+                        .padding(.bottom, Space.s)
+                }
+                if let offer = saveOffer, !reordering {
+                    saveOfferCard(offer)
+                        .padding(.horizontal, Space.gutter)
+                        .padding(.bottom, Space.s)
+                }
             }
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+
             ForEach(hosts.hosts) { host in
-                Button { openSession(.host(host)) } label: { HostRow(host: host) }
-                    .buttonStyle(.plain)
+                HostCard(host: host, lastConnected: activity.lastConnected(host.id),
+                         reordering: reordering,
+                         connect: { openSession(.host(host)) },
+                         edit: { panel = .editHost(host) },
+                         duplicate: { duplicate(host) },
+                         delete: { confirmDelete(host) })
+                    .padding(.horizontal, Space.gutter)
+                    .padding(.vertical, Space.xs + 1)
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button(role: .destructive) { pendingDelete = host } label: { Label("Delete", systemImage: "trash") }
+                        Button { confirmDelete(host) } label: { Label("Delete", systemImage: "trash") }
+                            .tint(p.error.color.opacity(0.85))
                         Button { panel = .editHost(host) } label: { Label("Edit", systemImage: "pencil") }
-                            .tint(.gray)
-                    }
-                    .contextMenu {
-                        Button { openSession(.host(host)) } label: { Label("Connect", systemImage: "play") }
-                        Button { panel = .editHost(host) } label: { Label("Edit", systemImage: "pencil") }
-                        Button(role: .destructive) { pendingDelete = host } label: { Label("Delete", systemImage: "trash") }
+                            .tint(p.stroke.color)
                     }
             }
             .onMove { source, destination in
                 do { try hosts.move(fromOffsets: source, toOffset: destination) } catch { errorMessage = error.localizedDescription }
             }
         }
-        .listStyle(.insetGrouped)
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .environment(\.defaultMinListRowHeight, 0)
+        .environment(\.editMode, .constant(reordering ? .active : .inactive))
+        .onChange(of: hosts.hosts.count) { _, count in if count < 2 { reordering = false } }
+        #if DEBUG
+        .task {
+            if LaunchOptions.reorder { reordering = true }
+            if let name = LaunchOptions.deleteHost {
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                if let host = hosts.host(matching: name) { confirmDelete(host) }
+            }
+        }
+        #endif
     }
 
-    private func saveOfferRow(_ host: HostProfile) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Save this host?")
-                        .font(.body.weight(.medium))
+    private func saveOfferCard(_ host: HostProfile) -> some View {
+        VStack(alignment: .leading, spacing: Space.m) {
+            HStack(alignment: .top, spacing: Space.m) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(p.live.color)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    Text("That worked. Save this host?")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(p.text.color)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(HostKeyTrust.endpoint(hostname: host.hostname, port: host.port, username: host.username))
-                        .font(.system(size: 13, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                        .font(Typeface.mono(13, relativeTo: .footnote))
+                        .foregroundStyle(p.textSecondary.color)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
                 Spacer(minLength: 0)
-                Button { saveOffer = nil } label: {
-                    Image(systemName: "xmark").font(.footnote.weight(.semibold))
+                Button { saveOffer = nil } label: { Image(systemName: "xmark") }
+                    .buttonStyle(IconButtonStyle())
+                    .padding(.top, -Space.s)
+                    .padding(.trailing, -Space.s)
+                    .accessibilityLabel("Don't save")
+            }
+            Text(host.auth == .password
+                 ? "One tap gets you back to it next time. The password you typed wasn't kept: add it in the editor to save it."
+                 : "One tap gets you back to it next time.")
+                .font(.footnote)
+                .foregroundStyle(p.textSecondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+            AdaptiveStack(spacing: Space.s) {
+                Button { saveOffer = nil } label: { Text("Not now").frame(maxWidth: .infinity) }
+                    .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+                Button {
+                    saveOffer = nil
+                    panel = .saveHost(host)
+                } label: {
+                    Label("Save host", systemImage: "square.and.arrow.down").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderless)
-                .foregroundStyle(.secondary)
-                .accessibilityLabel("Don't save")
+                .buttonStyle(KeycapButtonStyle(kind: .primary, compact: true))
             }
-            Button {
-                saveOffer = nil
-                panel = .saveHost(host)
-            } label: {
-                Label("Save host…", systemImage: "square.and.arrow.down").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
         }
-        .padding(.vertical, 4)
+        .padding(Space.l)
+        .cardBackground()
+        .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+            .strokeBorder(p.live.color.opacity(0.35), lineWidth: 1))
+        .accessibilityElement(children: .contain)
     }
 
-    private var empty: some View {
-        VStack(spacing: 18) {
-            Image(systemName: "server.rack")
-                .font(.system(size: 44))
-                .foregroundStyle(.secondary)
-            Text("No hosts yet")
-                .font(.title3.weight(.semibold))
-            Button { panel = .newHost } label: { Label("Add a host", systemImage: "plus") }
-                .buttonStyle(.borderedProminent)
-            Button { panel = .quickConnect(prefill: "") } label: { Label("Quick connect", systemImage: "bolt") }
-                .buttonStyle(.bordered)
-            Button { openSession(.demo) } label: { Label("Try the demo session", systemImage: "terminal") }
-                .buttonStyle(.bordered)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    private func confirmDelete(_ host: HostProfile) {
+        let title = host.name.isEmpty ? host.hostname : host.name
+        confirmation = ConfirmationRequest(
+            title: "Delete \(title)?",
+            message: "Its saved password is deleted too. Imported keys stay in Keys.",
+            detail: [HostKeyTrust.endpoint(hostname: host.hostname, port: host.port, username: host.username)],
+            confirmTitle: "Delete host", confirmSymbol: "trash", destructive: true,
+            confirm: { delete(host) })
     }
+
+    // MARK: Actions
 
     private func delete(_ host: HostProfile) {
         do {
@@ -171,57 +305,276 @@ struct HostListView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+        activity.forget(host.id)
         Task { try? await CredentialStore.shared.deletePassword(hostID: host.id) }
+    }
+
+    /// A copy right after the original, with its saved password (a key is shared, not copied).
+    private func duplicate(_ host: HostProfile) {
+        var copy = host
+        copy.id = UUID()
+        copy.name = Self.copyName(for: host.name.isEmpty ? host.hostname : host.name,
+                                  taken: Set(hosts.hosts.map(\.name)))
+        do {
+            try hosts.insert(copy, after: host.id)
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+        Haptics.key()
+        Task {
+            if let password = try? await CredentialStore.shared.password(hostID: host.id) {
+                try? await CredentialStore.shared.setPassword(password, hostID: copy.id)
+            }
+        }
+    }
+
+    /// "nas copy", then "nas copy 2", …
+    static func copyName(for name: String, taken: Set<String>) -> String {
+        let base = name + " copy"
+        if !taken.contains(base) { return base }
+        var n = 2
+        while taken.contains("\(base) \(n)") { n += 1 }
+        return "\(base) \(n)"
     }
 }
 
-private struct HostRow: View {
-    let host: HostProfile
+/// Dims while pressed (rows and bars that aren't keycaps).
+struct PressDimStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .animation(configuration.isPressed ? nil : .easeOut(duration: Motion.release), value: configuration.isPressed)
+    }
+}
 
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: authSymbol)
-                .foregroundStyle(.secondary)
-                .frame(width: 22)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(host.name.isEmpty ? host.hostname : host.name)
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(.primary)
-                    if host.carrier == .mosh {
-                        Text("mosh")
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .overlay(Capsule().stroke(Color.secondary.opacity(0.5)))
-                    }
-                }
-                Text(HostKeyTrust.endpoint(hostname: host.hostname, port: host.port, username: host.username))
-                    .font(.system(size: 13, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                if let command = host.startupCommand {
-                    Text("$ " + command)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                }
-            }
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.tertiary)
-        }
-        .padding(.vertical, 2)
-        .contentShape(Rectangle())
+/// One saved host. Tap connects; the trailing control or a long press has the rest.
+struct HostCard: View {
+    let host: HostProfile
+    let lastConnected: Date?
+    var reordering = false
+    let connect: () -> Void
+    let edit: () -> Void
+    let duplicate: () -> Void
+    let delete: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.palette) private var p
+
+    /// Last connected and sign-in method: side by side, stacked at accessibility sizes.
+    private var footerLayout: AnyLayout {
+        typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.xs))
+                                     : AnyLayout(HStackLayout(spacing: Space.m))
     }
 
+    private var title: String { host.name.isEmpty ? host.hostname : host.name }
+    private var endpoint: String {
+        HostKeyTrust.endpoint(hostname: host.hostname, port: host.port, username: host.username)
+    }
+    private var authLabel: String {
+        switch host.auth {
+        case .password: return "Password"
+        case .key: return "Key"
+        }
+    }
     private var authSymbol: String {
         switch host.auth {
         case .password: return "ellipsis.rectangle"
         case .key: return "key.horizontal"
         }
+    }
+
+    var body: some View {
+        Button(action: { if !reordering { connect() } }) { content }
+            .buttonStyle(CardButtonStyle())
+            .disabled(reordering)
+            .contextMenu { menuItems(includeConnect: true) }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(accessibilityText)
+            .accessibilityHint("Connects")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(named: "Edit", edit)
+            .accessibilityAction(named: "Duplicate", duplicate)
+            .accessibilityAction(named: "Delete", delete)
+    }
+
+    private var accessibilityText: String {
+        var parts = [title, "over " + host.carrier.rawValue, endpoint]
+        if let command = host.startupCommand { parts.append("runs " + command) }
+        parts.append(LastConnectedText.describe(lastConnected).lowercased())
+        return parts.joined(separator: ", ")
+    }
+
+    @ViewBuilder private func menuItems(includeConnect: Bool) -> some View {
+        if includeConnect {
+            Button(action: connect) { Label("Connect", systemImage: "play") }
+        }
+        Button(action: edit) { Label("Edit", systemImage: "pencil") }
+        Button(action: duplicate) { Label("Duplicate", systemImage: "plus.square.on.square") }
+        Divider()
+        Button(role: .destructive, action: delete) { Label("Delete", systemImage: "trash") }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                Text(title)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(p.text.color)
+                    .lineLimit(2)
+                CarrierBadge(host.carrier)
+                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+                Spacer(minLength: Space.s)
+                if !reordering {
+                    // 44 x 44 to touch; it overhangs the row so the card doesn't grow.
+                    Menu { menuItems(includeConnect: false) } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(p.textSecondary.color)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("More for \(title)")
+                    .padding(.vertical, -6)
+                    .padding(.trailing, -Space.m)
+                }
+            }
+            Text(endpoint)
+                .font(Typeface.mono(14, relativeTo: .subheadline))
+                .foregroundStyle(p.textSecondary.color)
+                .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                .truncationMode(.middle)
+                .padding(.top, Space.xxs)
+            if let command = host.startupCommand {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("$").foregroundStyle(p.accent.color)
+                    Text(command).foregroundStyle(p.textSecondary.color)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .font(Typeface.mono(13, relativeTo: .footnote))
+                .padding(.horizontal, Space.s)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: Radius.badge + 2, style: .continuous).fill(p.canvas.color.opacity(0.6)))
+                .padding(.top, Space.s)
+            }
+            Rectangle()
+                .fill(p.stroke.color.opacity(0.7))
+                .frame(height: 1)
+                .padding(.top, Space.m)
+            footerLayout {
+                Label(LastConnectedText.describe(lastConnected), systemImage: "clock")
+                if !typeSize.isAccessibilitySize { Spacer(minLength: Space.s) }
+                Label(authLabel, systemImage: authSymbol)
+            }
+            .font(.footnote)
+            .foregroundStyle(p.textTertiary.color)
+            .labelStyle(TightLabelStyle())
+            .padding(.top, Space.s)
+        }
+        .padding(.horizontal, Space.l)
+        .padding(.top, Space.m)
+        .padding(.bottom, Space.m)
+    }
+}
+
+/// A label with the icon closer to its text than the system's.
+struct TightLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 5) {
+            configuration.icon.imageScale(.small)
+            configuration.title
+        }
+    }
+}
+
+/// A card that dips while pressed, like a key.
+struct CardButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        // Full opacity when disabled (reordering): the card is still the content.
+        configuration.label
+            .cardBackground(pressed: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.985 : 1)
+            .contentShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+            .animation(configuration.isPressed ? nil : .easeOut(duration: Motion.release), value: configuration.isPressed)
+    }
+}
+
+/// First launch: one obvious action (add a host), two lighter ones.
+struct EmptyHostsView: View {
+    let addHost: () -> Void
+    let quickConnect: () -> Void
+    let demo: () -> Void
+    @Environment(\.palette) private var p
+
+    var body: some View {
+        VStack(spacing: Space.xl) {
+            KeycapIllustration()
+                .accessibilityHidden(true)
+            VStack(spacing: Space.s) {
+                Text("Add your first host")
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(p.text.color)
+                    .multilineTextAlignment(.center)
+                Text("Save a server once, then one tap gets you to its prompt. SSH or mosh, with a password or a key.")
+                    .font(.body)
+                    .foregroundStyle(p.textSecondary.color)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(spacing: Space.m) {
+                Button(action: addHost) {
+                    Label("Add a host", systemImage: "plus").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(KeycapButtonStyle(kind: .primary))
+                AdaptiveStack {
+                    Button(action: quickConnect) {
+                        Label("Quick connect", systemImage: "bolt").frame(maxWidth: .infinity)
+                    }
+                    Button(action: demo) {
+                        Label("Try the demo", systemImage: "terminal").frame(maxWidth: .infinity)
+                    }
+                }
+                .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+            }
+            .padding(.top, Space.s)
+        }
+        .padding(.horizontal, Space.xxl)
+        .frame(maxWidth: 480)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// Three keycaps spelling the idea: a prompt waiting. Drawn, not an image.
+struct KeycapIllustration: View {
+    @Environment(\.palette) private var p
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: Space.s) {
+            cap(Text("ssh"), face: p.cap.color, lip: Color(p.capLip.uiColor), legend: p.capLegend.color, width: 64)
+            cap(Image(systemName: "return"), face: p.accent.color, lip: Color(p.accent.mixed(with: .black, 0.45)),
+                legend: p.onAccent.color, width: 64)
+                .offset(y: 3)
+        }
+    }
+
+    private func cap(_ legend: some View, face: Color, lip: Color, legend legendColor: Color, width: CGFloat) -> some View {
+        legend
+            .font(.custom(Typeface.monoName(.semibold), fixedSize: 20))
+            .foregroundStyle(legendColor)
+            .frame(width: width, height: 60)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous).fill(face)
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(LinearGradient(colors: [.white.opacity(0.22), .clear], startPoint: .top, endPoint: .center),
+                                      lineWidth: 1))
+            )
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(lip).offset(y: 5))
+            .padding(.bottom, 5)
     }
 }

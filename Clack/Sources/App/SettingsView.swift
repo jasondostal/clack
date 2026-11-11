@@ -1,0 +1,217 @@
+import SwiftUI
+
+/// App settings: theme, terminal text size, the accessory row's feel and predicted
+/// echo, plus acknowledgements. Picking a theme recolours everything in place.
+struct SettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.palette) private var p
+    @EnvironmentObject private var theme: ThemeStore
+    @AppStorage(AppSettings.keySoundKey) private var keySound = false
+    @AppStorage(AppSettings.keyHapticsKey) private var keyHaptics = true
+    @AppStorage(AppSettings.predictionModeKey) private var predictionMode = PredictionMode.adaptive.rawValue
+    @AppStorage(TerminalFontSize.key) private var fontSize = Double(TerminalFontSize.standard)
+
+    var body: some View {
+        PanelScaffold(title: "Settings", close: { dismiss() }) {
+            Color.clear.frame(width: 44, height: 44)
+        } content: {
+            PanelSection("Theme") {
+                VStack(spacing: 0) {
+                    ForEach(Array(Palette.all.enumerated()), id: \.element.name) { index, palette in
+                        if index > 0 { CardDivider() }
+                        themeRow(palette)
+                    }
+                }
+                .cardBackground()
+            }
+            PanelSection("Terminal") {
+                textSizeRow.cardBackground()
+            }
+            PanelSection("Key row") {
+                VStack(spacing: 0) {
+                    toggleRow("Key sound", detail: "A soft click per key. Off: the system keyboard click, if it's on in iOS Settings. Muted by the silent switch either way.",
+                              isOn: $keySound)
+                        .onChange(of: keySound) { _, on in if on { KeySound.preview() } }
+                    CardDivider()
+                    toggleRow("Haptics", detail: "A light tap per key, and once more when a held arrow starts repeating.",
+                              isOn: $keyHaptics)
+                }
+                .cardBackground()
+            }
+            PanelSection("Predictive echo (mosh)") {
+                VStack(spacing: 0) {
+                    ForEach(Array(PredictionMode.allCases.enumerated()), id: \.element) { index, mode in
+                        if index > 0 { CardDivider() }
+                        optionRow(mode)
+                    }
+                }
+                .cardBackground()
+                SectionNote("The bolt in the session bar shows it working: outline while armed, filled while predicted typing is on screen, struck through when off.")
+            }
+            PanelSection("Acknowledgements") {
+                VStack(alignment: .leading, spacing: Space.s) {
+                    Text("JetBrains Mono, © 2020 The JetBrains Mono Project Authors, under the SIL Open Font License 1.1 (included with the app).")
+                    Text("Key click and app icon: made for Clack, public domain (CC0).")
+                }
+                .font(.footnote)
+                .foregroundStyle(p.textSecondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(Space.l)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .cardBackground()
+            }
+        }
+        #if DEBUG
+        .task {
+            // -debugSelectTheme a|b: pick a theme a moment after opening (in-place switch shot).
+            guard let name = LaunchOptions.selectTheme else { return }
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            theme.select(Palette.named(name))
+        }
+        #endif
+    }
+
+    private func toggleRow(_ title: String, detail: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                Text(title).font(.body.weight(.medium)).foregroundStyle(p.text.color)
+                Text(detail).font(.footnote).foregroundStyle(p.textSecondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .tint(p.accent.color)
+        .padding(.horizontal, Space.l)
+        .padding(.vertical, Space.m)
+    }
+
+    /// Text size: − and + keycaps around the size, and a line of mono at that size.
+    private var textSizeRow: some View {
+        let size = TerminalFontSize.clamp(CGFloat(fontSize))
+        return VStack(alignment: .leading, spacing: Space.m) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Space.m) {
+                    sizeTitle
+                    Spacer(minLength: 0)
+                    sizeStepper(size)
+                }
+                VStack(alignment: .leading, spacing: Space.m) {
+                    sizeTitle
+                    sizeStepper(size)
+                }
+            }
+            Text(verbatim: "~$ ls -la | grep src")
+                .font(.custom(Typeface.monoName(.regular), fixedSize: size))
+                .foregroundStyle(p.terminal.foreground.color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+                .padding(.horizontal, Space.m)
+                .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(p.terminal.background.color))
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, Space.l)
+        .padding(.vertical, Space.m)
+    }
+
+    private var sizeTitle: some View {
+        VStack(alignment: .leading, spacing: Space.xxs) {
+            Text("Text size").font(.body.weight(.medium)).foregroundStyle(p.text.color)
+            Text("Pinch the terminal to change it in a session.").font(.footnote).foregroundStyle(p.textSecondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func sizeStepper(_ size: CGFloat) -> some View {
+        HStack(spacing: Space.s) {
+            Button { setSize(size - 1) } label: { Image(systemName: "minus") }
+                .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+                .disabled(size <= TerminalFontSize.minimum)
+                .accessibilityLabel("Smaller")
+            Text("\(Int(size)) pt")
+                .font(Typeface.mono(15, .medium, relativeTo: .body))
+                .foregroundStyle(p.text.color)
+                .frame(minWidth: 52)
+                .accessibilityHidden(true)
+            Button { setSize(size + 1) } label: { Image(systemName: "plus") }
+                .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+                .disabled(size >= TerminalFontSize.maximum)
+                .accessibilityLabel("Larger")
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Terminal text size")
+        .accessibilityValue("\(Int(size)) points")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: setSize(size + 1)
+            case .decrement: setSize(size - 1)
+            @unknown default: break
+            }
+        }
+    }
+
+    private func setSize(_ size: CGFloat) {
+        let clamped = TerminalFontSize.clamp(size)
+        guard clamped != CGFloat(fontSize) else { return }
+        Haptics.key()
+        fontSize = Double(clamped)
+    }
+
+    private func themeRow(_ palette: Palette) -> some View {
+        let chosen = theme.palette.name == palette.name
+        return Button {
+            if !chosen { Haptics.key() }
+            theme.select(palette)
+        } label: {
+            HStack(spacing: Space.m) {
+                // A swatch in the theme's own colours: its terminal, a keycap, the accent.
+                HStack(spacing: 3) {
+                    ForEach([palette.terminal.background, palette.cap, palette.accent], id: \.hex) { colour in
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(colour.color)
+                            .frame(width: 14, height: 26)
+                    }
+                }
+                .padding(4)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(palette.surface.color))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(palette.stroke.color, lineWidth: 1))
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    Text(palette.title).font(.body.weight(.medium)).foregroundStyle(p.text.color)
+                    Text(palette.detail).font(.footnote).foregroundStyle(p.textSecondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(chosen ? p.accent.color : p.stroke.color)
+            }
+            .padding(.horizontal, Space.l)
+            .padding(.vertical, Space.m)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressDimStyle())
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+
+    private func optionRow(_ mode: PredictionMode) -> some View {
+        let chosen = predictionMode == mode.rawValue
+        return Button {
+            predictionMode = mode.rawValue
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: Space.m) {
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    Text(mode.title).font(.body.weight(.medium)).foregroundStyle(p.text.color)
+                    Text(mode.detail).font(.footnote).foregroundStyle(p.textSecondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(chosen ? p.accent.color : p.stroke.color)
+            }
+            .padding(.horizontal, Space.l)
+            .padding(.vertical, Space.m)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressDimStyle())
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+}

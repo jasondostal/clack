@@ -1,12 +1,16 @@
 #!/bin/bash
-# Regenerates the app screenshots in tools/shots/out/ from the booted simulator.
+# Regenerates the app screenshots in tools/shots/out/ from the booted simulator, for
+# both themes (a- graphite and b- slate prefixed files), checks the prediction
+# overlay's alignment (align.py), then draws the comparison sheets
+# (compare-hosts-terminal.png, compare-editor-keys.png, compare-phase2.png).
 #
 #   tools/shots/shoot.sh            # use the existing DerivedData-sim build
 #   tools/shots/shoot.sh --build    # xcodegen + build first
+#   PALETTES=a tools/shots/shoot.sh # one palette only
 #
 # Everything runs from launch arguments (see Clack/Sources/App/LaunchOptions.swift);
 # no taps, no network. Needs a booted iPhone simulator ("iPhone 18 Pro Max" by default,
-# override with SIM=...).
+# override with SIM=...). The comparison sheets need Python 3 with Pillow (PYTHON=...).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -14,10 +18,14 @@ OUT="$ROOT/tools/shots/out"
 SIM="${SIM:-iPhone 18 Pro Max}"
 BUNDLE=dev.ducktyping.clack
 SETTLE="${SETTLE:-4}"
+PALETTES="${PALETTES:-a b}"
+PYTHON="${PYTHON:-python3}"
+XL=(-UIPreferredContentSizeCategoryName UICTContentSizeCategoryAccessibilityXXXL)
 
 cd "$ROOT"
 if [[ "${1:-}" == "--build" ]]; then
     xcodegen generate
+    "$PYTHON" "$ROOT/tools/icon/make_icon.py" --preview
     xcodebuild -scheme Clack -destination "platform=iOS Simulator,name=$SIM" \
         -derivedDataPath DerivedData-sim -skipPackagePluginValidation build -quiet
 fi
@@ -37,49 +45,133 @@ xcrun simctl install "$DEVICE" "$APP"
 xcrun simctl spawn "$DEVICE" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
 xcrun simctl status_bar "$DEVICE" override --time 9:41 --batteryState charged --batteryLevel 100 >/dev/null 2>&1 || true
 
-# shoot <name> <launch args...>
+# shoot <name> <launch args...>   (uses $P, the palette)
 shoot() {
-    local name="$1"; shift
+    local name="$P-$1"; shift
     xcrun simctl terminate "$DEVICE" "$BUNDLE" >/dev/null 2>&1 || true
-    xcrun simctl launch "$DEVICE" "$BUNDLE" "$@" >/dev/null
+    xcrun simctl launch "$DEVICE" "$BUNDLE" -palette "$P" "$@" >/dev/null
     sleep "$SETTLE"
     xcrun simctl io "$DEVICE" screenshot "$OUT/$name.png" >/dev/null 2>&1
     echo "$OUT/$name.png"
 }
 
-# Terminal, portrait, soft keyboard up with the accessory row; typed input echoes.
-shoot demo-portrait -demo YES -debugType 'ls -la | grep ~/src\nsize\n'
-# Same session rotated.
-shoot demo-landscape -demo YES -debugOrientation landscape -debugType 'size\n'
-# Predicted local echo: the demo echoes 30 s late and predicts meanwhile. The line it
-# types again is printed for real just above, so glyphs can be compared to the pixel
-# (tools/shots/align.py). The real caret (steady block) is at the prompt; only the
-# predicted cursor, after the predicted text, may show.
-shoot predict-portrait -demo YES -demoEchoDelay 30 -debugType 'echo predicted text'
-shoot predict-flagged -demo YES -demoEchoDelay 30 -demoPredictFlagged YES -debugType 'echo predicted text'
-shoot predict-landscape -demo YES -demoEchoDelay 30 -debugOrientation landscape -debugType 'echo predicted text'
-shoot predict-bigfont -demo YES -demoEchoDelay 30 -debugFontSize 21 -debugType 'echo predicted text'
-# Session that ended (clean exit) showing the reconnect/back panel.
-shoot demo-ended -demo YES -debugType 'exit\n'
-# Trust on first use: new host, then a CHANGED key (default: don't connect).
-shoot hostkey-new -demo YES -demoHostKey new
-shoot hostkey-changed -demo YES -demoHostKey changed
-# Link-health banner: the demo link reports stalled ~1 s in (counting up), live at 25 s.
-shoot link-stalled -demo YES -demoStall YES
-# Password prompt for a saved password host with no saved password (no network:
-# the prompt comes before connecting). Then the retry after a rejected password.
-shoot password-prompt -debugSampleHosts YES -open router
-shoot password-retry -demo YES -demoAuth rejected
-# Hosts list (example hosts added only if the list is empty) and the host editor:
-# a new host, and a saved mosh host.
-shoot hosts -debugSampleHosts YES
-shoot host-editor -debugSampleHosts YES -debugEditor YES
-shoot host-editor-mosh -debugSampleHosts YES -debugEditor 'build box'
-# Quick connect, prefilled; the "save this host?" offer after a quick session.
-shoot quick-connect -debugSampleHosts YES -debugQuickConnect 'admin@[fd00::1]:2222'
-shoot save-offer -debugSampleHosts YES -debugSaveOffer root@192.168.1.1
-# Trusted host keys.
-shoot known-hosts -debugSampleHosts YES -debugKnownHosts YES
+for P in $PALETTES; do
+    # --- Hosts (phase 1) ---
+    # First launch: no hosts (this deletes any saved ones, so it goes first).
+    shoot hosts-empty -debugFreshHosts YES
+    shoot hosts-empty-xl -debugFreshHosts YES "${XL[@]}"
+    # Example hosts (added only if the list is empty) as cards, with last-connected times.
+    shoot hosts -debugSampleHosts YES
+    shoot hosts-xl -debugSampleHosts YES "${XL[@]}"
+    # The "save this host?" offer after a quick session.
+    shoot save-offer -debugSampleHosts YES -debugSaveOffer root@192.168.1.1
+    shoot settings -debugSampleHosts YES -debugSettings YES
+
+    # --- Host editor (phase 1) ---
+    shoot editor -debugSampleHosts YES -debugEditor YES
+    shoot editor-mosh -debugSampleHosts YES -debugEditor 'build box'
+    # user@host:port pasted into Hostname is split; the bad port shows after Save.
+    shoot editor-error -debugSampleHosts YES -debugEditor YES -debugEditorFill 'admin@nas.local:99999' -debugEditorSave YES
+    # Keyboard up on the last field: it scrolls into view above the keyboard.
+    shoot editor-keyboard -debugSampleHosts YES -debugEditor 'build box' -debugEditorFocus command
+    shoot editor-xl -debugSampleHosts YES -debugEditor 'build box' "${XL[@]}"
+
+    # --- Terminal, session bar, key row (phase 1) ---
+    # Portrait, soft keyboard up with the accessory row; typed input echoes.
+    shoot terminal -demo YES -debugType 'ls -la | grep ~/src\nsize\n'
+    shoot terminal-landscape -demo YES -debugOrientation landscape -debugType 'size\n'
+    # Key row states: a key held down, ctrl latched for one key, ctrl locked, and the
+    # symbol strip scrolled in (fades on both sides, resting on whole keys).
+    shoot keys-pressed -demo YES -debugKeyPress '|'
+    shoot keys-latched -demo YES -debugCtrl oneShot -debugKeyPress left
+    shoot keys-locked -demo YES -debugCtrl locked
+    shoot keys-strip -demo YES -debugStripOffset 5
+    # Connecting: the steps, held at sign-in. Then a failed attempt, and a clean exit.
+    shoot connecting -demo YES -debugConnectHold authenticating
+    shoot connect-failed -demo YES -debugConnectHold fail
+    shoot ended -demo YES -debugType 'exit\n'
+    # Link-health banner: the demo link reports stalled ~1 s in (counting up), live at 25 s.
+    shoot stalled -demo YES -demoStall YES
+
+    # --- Predicted local echo (checked with align.py) ---
+    # The demo echoes 30 s late and predicts meanwhile. The line it types again is
+    # printed for real just above, so glyphs can be compared to the pixel. The real
+    # caret (steady block) is at the prompt; only the predicted cursor may show.
+    shoot predict-portrait -demo YES -demoEchoDelay 30 -debugType 'echo predicted text'
+    shoot predict-flagged -demo YES -demoEchoDelay 30 -demoPredictFlagged YES -debugType 'echo predicted text'
+    shoot predict-landscape -demo YES -demoEchoDelay 30 -debugOrientation landscape -debugType 'echo predicted text'
+    shoot predict-bigfont -demo YES -demoEchoDelay 30 -debugFontSize 21 -debugType 'echo predicted text'
+
+    # --- Phase 2: panels over the terminal ---
+    # Trust on first use: new host, then a CHANGED key (default: don't connect), its
+    # second step (the destructive key revealed), and at the largest text size.
+    shoot hostkey-new -demo YES -demoHostKey new
+    shoot hostkey-changed -demo YES -demoHostKey changed
+    shoot hostkey-changed-confirm -demo YES -demoHostKey changed -debugHostKeyConfirm YES
+    shoot hostkey-changed-xl -demo YES -demoHostKey changed "${XL[@]}"
+    # Password prompt for a saved password host with no saved password (no network:
+    # the prompt comes before connecting). Then the retry after a rejected password.
+    shoot password-prompt -debugSampleHosts YES -open router
+    shoot password-retry -demo YES -demoAuth rejected
+    shoot password-retry-xl -demo YES -demoAuth rejected "${XL[@]}"
+
+    # --- Phase 2: panels from the hosts list ---
+    shoot quick-connect -debugSampleHosts YES -debugQuickConnect 'admin@[fd00::1]:2222'
+    shoot quick-connect-bad -debugSampleHosts YES -debugQuickConnect 'admin@nas.local:99999'
+    shoot quick-connect-xl -debugSampleHosts YES -debugQuickConnect 'admin@[fd00::1]:2222' "${XL[@]}"
+    shoot known-hosts -debugSampleHosts YES -debugKnownHosts YES
+    shoot known-hosts-forget -debugSampleHosts YES -debugForgetHost nas.local
+    shoot known-hosts-xl -debugSampleHosts YES -debugKnownHosts YES "${XL[@]}"
+    # Keys: example keys (placeholder text) with build box and pi using one.
+    shoot keys -debugSampleHosts YES -debugSampleKeys YES -debugKeys YES
+    shoot keys-delete -debugSampleHosts YES -debugSampleKeys YES -debugKeyDelete 'laptop ed25519'
+    shoot keys-xl -debugSampleHosts YES -debugSampleKeys YES -debugKeys YES "${XL[@]}"
+    shoot key-import -debugSampleHosts YES -debugKeyImport YES
+    shoot key-import-bad -debugSampleHosts YES -debugKeyImport bad
+    shoot key-import-filled -debugSampleHosts YES -debugKeyImport filled
+    shoot hosts-reorder -debugSampleHosts YES -debugReorder YES
+    shoot hosts-delete -debugSampleHosts YES -debugDeleteHost nas
+    # The theme changes in place: Settings opens in this theme, then the other one is
+    # picked ~1 s in; Settings stays open, in the new colours.
+    shoot settings-switched -debugSampleHosts YES -debugSettings YES -debugSelectTheme "$( [[ $P == a ]] && echo b || echo a )"
+    shoot settings-xl -debugSampleHosts YES -debugSettings YES "${XL[@]}"
+
+    # --- Phase 2: terminal ---
+    # Something on the clipboard so the paste key shows enabled.
+    printf 'ls -la' | xcrun simctl pbcopy "$DEVICE"
+    # The colour scheme: the demo's test screen with the keyboard down.
+    shoot terminal-keyboard-down -demo YES -debugType 'size\n' -debugHideKeyboard YES
+    shoot selection -demo YES -debugHideKeyboard YES -debugSelectAll YES
+    # The phase-1 row (hide key in the row, 40 pt keys) next to the default (44 pt).
+    shoot keys-classic -demo YES -debugKeyRow classic
+    # Prediction indicator: off (setting Never), armed (nothing to predict: the demo
+    # echoes at once), covering (predicted typing on screen over a slow link).
+    shoot predict-off -demo YES -predictionMode never
+    shoot predict-armed -demo YES -predictionMode adaptive
+    # (covering: predict-portrait above.)
+    # Pinch: text size changed to 18 pt the way a pinch does it, with the readout; the
+    # demo's "size" then shows the transport got the new grid. Then predictions at a
+    # pinched size and at a small one (align.py checks them).
+    shoot pinch -demo YES -debugPinchTo 18 -debugPinchReadout YES -debugType 'size\n'
+    shoot predict-pinched -demo YES -demoEchoDelay 30 -debugPinchTo 19 -debugType 'echo predicted text'
+    shoot predict-small -demo YES -demoEchoDelay 30 -debugFontSize 10 -debugType 'echo predicted text'
+    # Several lines pasted ask first; a tapped link asks with the whole URL.
+    shoot paste-confirm -demo YES -debugPaste 'cd ~/src/clack\ngit pull --rebase\nmake test'
+    shoot link-confirm -demo YES -debugLink 'https://github.com/migueldeicaza/SwiftTerm/issues?q=hyperlink'
+done
 
 xcrun simctl terminate "$DEVICE" "$BUNDLE" >/dev/null 2>&1 || true
 xcrun simctl status_bar "$DEVICE" clear >/dev/null 2>&1 || true
+
+# Predicted echo must line up with the real glyphs to the pixel, in both themes, at
+# every size and orientation shot above.
+for P in $PALETTES; do
+    for f in predict-portrait predict-landscape predict-bigfont predict-pinched predict-small; do
+        printf '%s  ' "$P-$f"; "$PYTHON" "$ROOT/tools/shots/align.py" "$OUT/$P-$f.png" | tail -1
+    done
+    printf '%s  ' "$P-predict-flagged"; "$PYTHON" "$ROOT/tools/shots/align.py" "$OUT/$P-predict-flagged.png" --flagged | tail -1
+done
+
+if [[ "$PALETTES" == "a b" ]]; then
+    "$PYTHON" "$ROOT/tools/shots/compare.py" "$OUT" || echo "comparison sheets skipped (needs Pillow)" >&2
+fi

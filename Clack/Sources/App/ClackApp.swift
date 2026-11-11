@@ -5,19 +5,37 @@ import UIKit
 @main
 struct ClackApp: App {
     @StateObject private var hosts = HostStore()
+    @StateObject private var activity = HostActivityStore()
+    @StateObject private var theme = ThemeStore()
+
+    init() {
+        #if DEBUG
+        if LaunchOptions.freshHosts {
+            for file in ["hosts.json", "host-activity.json"] {
+                try? FileManager.default.removeItem(at: HostStore.defaultDirectory.appendingPathComponent(file))
+            }
+        }
+        #endif
+    }
 
     var body: some Scene {
         WindowGroup {
+            // Views read the palette from the environment, so a theme change redraws
+            // them in place (Settings stays open).
             RootView()
                 .environmentObject(hosts)
+                .environmentObject(activity)
+                .environmentObject(theme)
+                .environment(\.palette, theme.palette)
                 .preferredColorScheme(.dark)
-                .tint(Color("AccentColor"))
+                .tint(theme.palette.accent.color)
         }
     }
 }
 
 struct RootView: View {
     @EnvironmentObject private var hosts: HostStore
+    @EnvironmentObject private var activity: HostActivityStore
     @State private var activeSession: SessionTarget?
     @State private var panel: HostListView.Panel?
     @State private var saveOffer: HostProfile?
@@ -26,7 +44,9 @@ struct RootView: View {
     var body: some View {
         HostListView(openSession: { activeSession = $0 }, panel: $panel, saveOffer: $saveOffer)
             .fullScreenCover(item: $activeSession) { target in
-                SessionView(target: target) { didRun in
+                SessionView(target: target, onRunning: {
+                if case .host(let host) = target { activity.markConnected(host.id) }
+            }) { didRun in
                     // A quick-connect session that worked: offer to save the host.
                     if case .quick(let host) = target, didRun { saveOffer = host }
                     activeSession = nil
@@ -39,7 +59,7 @@ struct RootView: View {
         guard !didApplyLaunchOptions else { return }
         didApplyLaunchOptions = true
         #if DEBUG
-        await DebugSeeding.apply(to: hosts)
+        await DebugSeeding.apply(to: hosts, activity: activity)
         if LaunchOptions.landscape,
            let scene = UIApplication.shared.connectedScenes.first(where: { $0 is UIWindowScene }) as? UIWindowScene {
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { error in
@@ -54,10 +74,12 @@ struct RootView: View {
             }
         } else if let quick = LaunchOptions.quickConnect {
             panel = .quickConnect(prefill: LaunchOptions.isFlag(quick) ? "" : quick)
-        } else if LaunchOptions.knownHosts {
+        } else if LaunchOptions.knownHosts || LaunchOptions.forgetHost != nil {
             panel = .knownHosts
-        } else if LaunchOptions.keys {
+        } else if LaunchOptions.keys || LaunchOptions.keyImport != nil || LaunchOptions.keyDelete != nil {
             panel = .keys
+        } else if LaunchOptions.settings {
+            panel = .settings
         }
         if let offer = LaunchOptions.saveOffer, let address = try? QuickConnectAddress.parse(offer) {
             saveOffer = HostProfile(name: address.hostname, hostname: address.hostname, port: address.port,

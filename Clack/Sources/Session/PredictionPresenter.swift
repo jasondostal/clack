@@ -151,6 +151,7 @@ final class PredictionPresenter {
         }
         overlay.frame = CGRect(origin: CGPoint(x: 0, y: liveTop), size: metrics.screenSize(cols: cols, rows: rows))
         overlay.paint = paint
+        if overlay.isHidden { session.predictionOverlay(visible: true) }
         overlay.isHidden = false
         terminalView.bringSubviewToFront(overlay)
     }
@@ -162,6 +163,7 @@ final class PredictionPresenter {
         if !overlay.isHidden {
             overlay.isHidden = true
             overlay.paint = PredictionPaint()
+            session?.predictionOverlay(visible: false)
         }
     }
 

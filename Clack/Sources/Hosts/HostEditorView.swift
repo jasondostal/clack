@@ -2,6 +2,10 @@ import ClackTransport
 import SwiftUI
 
 /// Add or edit a host. Secrets go to the Keychain, the rest to the host store.
+///
+/// A panel in the app's own style: X closes, Save saves. Problems show under their
+/// field once you've left it or pressed Save (Save then jumps to the first one).
+/// `user@host:port` typed or pasted into Hostname is split into its fields.
 struct HostEditorView: View {
     let original: HostProfile?
     /// Prefills a new host (saving a quick-connect session). Ignored when editing.
@@ -9,6 +13,8 @@ struct HostEditorView: View {
 
     @EnvironmentObject private var hosts: HostStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.palette) private var p
 
     @State private var name = ""
     @State private var hostname = ""
@@ -25,109 +31,263 @@ struct HostEditorView: View {
     @State private var errorMessage: String?
     @State private var saving = false
     @State private var loaded = false
+    @State private var initial: Snapshot?
 
-    private var portNumber: Int? {
-        guard let value = Int(port.trimmingCharacters(in: .whitespaces)), (1...65535).contains(value) else { return nil }
-        return value
+    @FocusState private var focus: Field?
+    /// Fields left at least once: their problems may show.
+    @State private var visited: Set<Field> = []
+    @State private var triedSave = false
+    /// "Split into user deploy and port 2222", after a user@host:port went into Hostname.
+    @State private var splitNote: String?
+
+    enum Field: String, Hashable, CaseIterable {
+        case hostname, username, port, name, password, command
     }
 
-    private var problem: String? {
-        if hostname.trimmingCharacters(in: .whitespaces).isEmpty { return "Hostname is required." }
-        if portNumber == nil { return "Port must be 1 to 65535." }
-        if username.trimmingCharacters(in: .whitespaces).isEmpty { return "Username is required." }
-        if usesKey && keyID == nil { return "Pick or import a private key." }
-        return nil
+    /// Next field for the return key, in screen order.
+    private func next(after field: Field) -> Field? {
+        let order: [Field] = usesKey ? [.hostname, .username, .port, .name, .command]
+                                     : [.hostname, .username, .port, .name, .password, .command]
+        guard let index = order.firstIndex(of: field), index + 1 < order.count else { return nil }
+        return order[index + 1]
     }
+
+    private struct Snapshot: Equatable {
+        var name, hostname, port, username, password, command: String
+        var usesKey: Bool
+        var keyID: UUID?
+        var carrier: Carrier
+    }
+
+    private var snapshot: Snapshot {
+        Snapshot(name: name, hostname: hostname, port: port, username: username, password: password,
+                 command: startupCommand, usesKey: usesKey, keyID: keyID, carrier: carrier)
+    }
+
+    private var hasChanges: Bool { initial != nil && initial != snapshot }
+
+    private var problems: [Field: String] {
+        var found: [Field: String] = [:]
+        found[.hostname] = HostAddressInput.hostnameProblem(hostname)
+        found[.port] = HostAddressInput.portProblem(port)
+        found[.username] = HostAddressInput.usernameProblem(username)
+        return found
+    }
+
+    private var keyProblem: String? {
+        usesKey && keyID == nil ? "Choose a key, or import one." : nil
+    }
+
+    private func shownProblem(_ field: Field) -> String? {
+        guard triedSave || visited.contains(field) else { return nil }
+        return problems[field]
+    }
+
+    private var title: String { original != nil ? "Edit host" : template != nil ? "Save host" : "New host" }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    field("Name", text: $name, prompt: hostname.isEmpty ? "optional" : hostname)
-                    field("Hostname", text: $hostname, prompt: "server.example.net", keyboard: .URL)
-                    field("Port", text: $port, prompt: "22", keyboard: .numberPad)
-                    field("Username", text: $username, prompt: "user")
-                }
-
-                Section {
-                    CarrierPicker(carrier: $carrier)
-                } header: {
-                    Text("Connection")
-                } footer: {
-                    Text(CarrierPicker.note)
-                }
-
-                Section {
-                    Picker("Authentication", selection: $usesKey) {
-                        Text("Password").tag(false)
-                        Text("Private key").tag(true)
+        VStack(spacing: 0) {
+            PanelHeader(title: title, closeLabel: "Cancel", close: { dismiss() }) {
+                Button("Save") { Task { await attemptSave() } }
+                    .buttonStyle(KeycapButtonStyle(kind: .primary, compact: true))
+                    .disabled(saving)
+                    .padding(.trailing, Space.s)
+            }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Space.xxl) {
+                        addressSection
+                        carrierSection
+                        authSection
+                        commandSection
                     }
-                    .pickerStyle(.segmented)
-
-                    if usesKey {
-                        Picker("Key", selection: $keyID) {
-                            Text("None").tag(UUID?.none)
-                            ForEach(keys) { key in Text(key.name).tag(UUID?.some(key.id)) }
+                    .padding(.horizontal, Space.gutter)
+                    .padding(.top, Space.m)
+                    .padding(.bottom, Space.xxl)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: focus) { old, new in
+                    if let old {
+                        visited.insert(old)
+                        if old == .hostname { splitHostname(includePort: true) }
+                    }
+                    if let new {
+                        withAnimation(Motion.animation(reduceMotion: reduceMotion)) {
+                            proxy.scrollTo(new, anchor: .center)
                         }
-                        Button { importingKey = true } label: { Label("Import a key…", systemImage: "square.and.arrow.down") }
-                    } else {
-                        SecureField(hasSavedPassword ? "Saved (type to replace)" : "Password (optional)", text: $password)
-                            .textContentType(.password)
                     }
-                } footer: {
-                    Text(usesKey ? "Keys are stored in the Keychain on this device only."
-                                 : "Stored in the Keychain on this device only. Leave empty to be asked each time.")
-                }
-
-                Section {
-                    TextField("e.g. tmux new -A -s main", text: $startupCommand)
-                        .font(.system(.body, design: .monospaced))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                } header: {
-                    Text("Startup command")
-                } footer: {
-                    Text("Runs instead of the login shell. Leave empty for a shell.")
-                }
-
-                if let problem, loaded, !hostname.isEmpty || !username.isEmpty {
-                    Section { Text(problem).foregroundStyle(.orange).font(.footnote) }
                 }
             }
-            .navigationTitle(original != nil ? "Edit host" : template != nil ? "Save host" : "New host")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel("Cancel")
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { Task { await save() } }
-                        .disabled(problem != nil || saving)
-                }
+        }
+        .canvasBackground()
+        .interactiveDismissDisabled(hasChanges)
+        .sheet(isPresented: $importingKey) {
+            KeyImportView(initialText: "") { imported in
+                keys.append(imported)
+                keys.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+                keyID = imported.id
             }
-            .sheet(isPresented: $importingKey) {
-                KeyImportView { imported in
-                    keys.append(imported)
-                    keys.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-                    keyID = imported.id
-                }
-            }
-            .alert("Couldn't save", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
-                Button("OK", role: .cancel) {}
-            } message: { Text(errorMessage ?? "") }
-            .task { await load() }
+        }
+        .alert("Couldn't save", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(errorMessage ?? "") }
+        .task { await load() }
+        .onChange(of: hostname) { old, new in
+            // A paste (more than one character at once) may carry a port too; while
+            // typing, only `@` is unambiguous.
+            splitHostname(includePort: new.count - old.count > 1)
         }
     }
 
-    private func field(_ label: String, text: Binding<String>, prompt: String, keyboard: UIKeyboardType = .default) -> some View {
-        LabeledContent(label) {
-            TextField(label, text: text, prompt: Text(prompt))
-                .multilineTextAlignment(.trailing)
-                .keyboardType(keyboard)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
+    // MARK: Sections
+
+    private var addressSection: some View {
+        VStack(alignment: .leading, spacing: Space.m) {
+            SectionLabel("Address")
+            PanelField(label: "Hostname", text: $hostname, placeholder: "server.example.net",
+                        mono: true, keyboard: .URL, field: .hostname, focus: $focus,
+                        problem: shownProblem(.hostname),
+                        note: splitNote, submit: submitLabel(.hostname)) { advance(from: .hostname) }
+            VStack(alignment: .leading, spacing: Space.s) {
+                HStack(alignment: .top, spacing: Space.m) {
+                    PanelField(label: "Username", text: $username, placeholder: "root", mono: true,
+                                field: .username, focus: $focus, problem: shownProblem(.username),
+                                showsMessages: false,
+                                submit: submitLabel(.username)) { advance(from: .username) }
+                    PanelField(label: "Port", text: $port, placeholder: "22", mono: true,
+                                keyboard: .numbersAndPunctuation, field: .port, focus: $focus,
+                                problem: shownProblem(.port), showsMessages: false,
+                                submit: submitLabel(.port)) { advance(from: .port) }
+                        .frame(width: 104)
+                }
+                // The narrow port column can't hold a sentence: the row's problems go under it.
+                ForEach([Field.username, .port], id: \.self) { field in
+                    if let problem = shownProblem(field) { FieldProblem(text: problem).transition(.opacity) }
+                }
+            }
+            PanelField(label: "Name", text: $name,
+                        placeholder: hostname.isEmpty ? "Optional" : hostname.trimmingCharacters(in: .whitespaces),
+                        field: .name, focus: $focus, hint: "Shown on the host's card. The hostname if empty.",
+                        submit: submitLabel(.name)) { advance(from: .name) }
         }
+    }
+
+    private var carrierSection: some View {
+        VStack(alignment: .leading, spacing: Space.m) {
+            SectionLabel("Connect with")
+            ChoiceTiles(options: [
+                .init(value: Carrier.ssh, title: "SSH", detail: "Works with any SSH server. Drops when the network changes.",
+                      symbol: "point.3.connected.trianglepath.dotted"),
+                .init(value: Carrier.mosh, title: "Mosh", detail: "Survives sleep and network changes. Needs mosh on the server.",
+                      symbol: "antenna.radiowaves.left.and.right"),
+            ], selection: $carrier)
+        }
+    }
+
+    private var authSection: some View {
+        VStack(alignment: .leading, spacing: Space.m) {
+            SectionLabel("Sign in with")
+            ChoiceTiles(options: [
+                .init(value: false, title: "Password", detail: "Saved on this device, or asked for each time.",
+                      symbol: "ellipsis.rectangle"),
+                .init(value: true, title: "Key", detail: "An OpenSSH private key imported into Clack.",
+                      symbol: "key.horizontal"),
+            ], selection: $usesKey)
+            if usesKey {
+                VStack(alignment: .leading, spacing: Space.s) {
+                    Text("Key")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(p.textSecondary.color)
+                    HStack(spacing: Space.s) {
+                        Menu {
+                            ForEach(keys) { key in
+                                Button { keyID = key.id } label: {
+                                    if key.id == keyID { Label(key.name, systemImage: "checkmark") } else { Text(key.name) }
+                                }
+                            }
+                            if keys.isEmpty { Text("No keys imported yet") }
+                        } label: {
+                            HStack {
+                                Image(systemName: "key.horizontal")
+                                    .foregroundStyle(p.textSecondary.color)
+                                Text(keys.first { $0.id == keyID }?.name ?? "Choose a key")
+                                    .font(Typeface.mono(15, relativeTo: .body))
+                                    .foregroundStyle(keyID == nil ? p.textTertiary.color : p.text.color)
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(p.textSecondary.color)
+                            }
+                            .modifier(FieldWell(focused: false, problem: triedSave && keyProblem != nil))
+                            .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Key: " + (keys.first { $0.id == keyID }?.name ?? "none chosen"))
+                        Button { importingKey = true } label: { Label("Import", systemImage: "square.and.arrow.down") }
+                            .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+                    }
+                    if triedSave, let keyProblem { FieldProblem(text: keyProblem) }
+                    Text("Keys are stored in the Keychain on this device only.")
+                        .font(.footnote)
+                        .foregroundStyle(p.textSecondary.color)
+                }
+            } else {
+                PanelField(label: "Password", text: $password,
+                            placeholder: hasSavedPassword ? "Saved (type to replace)" : "Optional",
+                            secure: true, field: .password, focus: $focus,
+                            hint: "Stored in the Keychain on this device only. Leave empty to be asked each time.",
+                            submit: submitLabel(.password)) { advance(from: .password) }
+            }
+        }
+    }
+
+    private var commandSection: some View {
+        VStack(alignment: .leading, spacing: Space.m) {
+            SectionLabel("On connect")
+            PanelField(label: "Startup command", text: $startupCommand, placeholder: "tmux new -A -s main",
+                        mono: true, field: .command, focus: $focus,
+                        hint: "Runs instead of the login shell. Leave empty for a shell.",
+                        submit: .done) { focus = nil }
+        }
+    }
+
+    // MARK: Behaviour
+
+    private func submitLabel(_ field: Field) -> SubmitLabel { next(after: field) == nil ? .done : .next }
+
+    private func advance(from field: Field) {
+        focus = next(after: field)
+    }
+
+    private func splitHostname(includePort: Bool) {
+        guard let split = HostAddressInput.split(hostname, includePort: includePort) else { return }
+        var moved: [String] = []
+        if let user = split.username, !user.isEmpty {
+            username = user
+            moved.append("user \(user)")
+        }
+        if let value = split.port {
+            port = String(value)
+            moved.append("port \(value)")
+        }
+        hostname = split.hostname
+        if !moved.isEmpty {
+            withAnimation(Motion.animation(reduceMotion: reduceMotion)) {
+                splitNote = "Split out " + moved.joined(separator: " and ") + "."
+            }
+        }
+    }
+
+    private func attemptSave() async {
+        splitHostname(includePort: true)
+        let ordered = Field.allCases.filter { problems[$0] != nil }
+        guard ordered.isEmpty, keyProblem == nil else {
+            withAnimation(Motion.animation(reduceMotion: reduceMotion)) { triedSave = true }
+            Haptics.warning()
+            focus = ordered.first
+            return
+        }
+        await save()
     }
 
     private func load() async {
@@ -148,11 +308,29 @@ struct HostEditorView: View {
             hasSavedPassword = (try? await CredentialStore.shared.password(hostID: original.id)) != nil
         }
         keys = (try? await CredentialStore.shared.listKeys()) ?? []
+        initial = snapshot
         loaded = true
+        #if DEBUG
+        await applyDebugState()
+        #endif
     }
 
+    #if DEBUG
+    /// -debugEditorFill, -debugEditorFocus, -debugEditorSave (screenshots).
+    private func applyDebugState() async {
+        if let fill = LaunchOptions.editorFill {
+            hostname = fill.replacingOccurrences(of: "\\n", with: "\n")
+        }
+        try? await Task.sleep(nanoseconds: 700_000_000)
+        if LaunchOptions.editorSave { await attemptSave() }
+        if let name = LaunchOptions.editorFocus, let field = Field(rawValue: name) {
+            focus = field
+        }
+    }
+    #endif
+
     private func save() async {
-        guard problem == nil, let portNumber else { return }
+        guard let portNumber = HostAddressInput.port(port) else { return }
         saving = true
         defer { saving = false }
         let trimmedHost = hostname.trimmingCharacters(in: .whitespaces)

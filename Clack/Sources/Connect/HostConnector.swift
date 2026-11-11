@@ -74,6 +74,8 @@ final class HostConnector {
     private let askSecret: AskSecret
     /// Debug only: accept never-seen keys without asking (never a CHANGED key).
     var autoTrustNewKeys = false
+    /// Told as the attempt moves on (for the connecting card).
+    var onStep: (@MainActor @Sendable (ConnectStep) -> Void)?
 
     /// A secret the user typed that worked, kept in memory so Reconnect doesn't ask
     /// again. Dropped with the session.
@@ -102,6 +104,7 @@ final class HostConnector {
         var failure: String?
         while true {
             let attempt = try await resolve(host, failure: failure)
+            onStep?(.connecting)
             do {
                 let transport = try await connect(
                     host, attempt.credential, size,
@@ -195,8 +198,10 @@ final class HostConnector {
         let knownHosts = self.knownHosts
         let askHostKey = self.askHostKey
         let autoTrustNewKeys = self.autoTrustNewKeys
+        let onStep = self.onStep
         return { presented, known in
-            await HostKeyTrust.validate(
+            await onStep?(.verifyingHostKey)
+            let trusted = await HostKeyTrust.validate(
                 presented: presented,
                 known: known,
                 endpoint: endpoint,
@@ -211,6 +216,8 @@ final class HostConnector {
                         NSLog("Clack: could not save known host %@: %@", endpoint, "\(error)")
                     }
                 })
+            if trusted { await onStep?(.authenticating) }
+            return trusted
         }
     }
 }

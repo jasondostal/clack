@@ -25,6 +25,15 @@ enum SessionTarget: Identifiable, Equatable {
         }
     }
 
+    /// user@host:port, for the connecting and ended cards (nil for the demo).
+    var endpoint: String? {
+        switch self {
+        case .host(let host), .quick(let host):
+            return HostKeyTrust.endpoint(hostname: host.hostname, port: host.port, username: host.username)
+        case .demo: return nil
+        }
+    }
+
     /// What the session bar shows as the carrier.
     var carrierLabel: String {
         switch self {
@@ -42,13 +51,16 @@ final class SessionController: ObservableObject {
     let session: TerminalSession
     let hostKeyPrompter: HostKeyPrompter
     let credentialPrompter: CredentialPrompter
+    let progress: ConnectProgress
     private let connector: HostConnector?
 
     init(target: SessionTarget, carriers: CarrierConnectors = .live) {
         let hostKeyPrompter = HostKeyPrompter()
         let credentialPrompter = CredentialPrompter()
+        let progress = ConnectProgress()
         self.hostKeyPrompter = hostKeyPrompter
         self.credentialPrompter = credentialPrompter
+        self.progress = progress
         let factory: TransportFactory
         switch target {
         case .host(let host), .quick(let host):
@@ -60,11 +72,13 @@ final class SessionController: ObservableObject {
                 askHostKey: { await hostKeyPrompter.ask($0) },
                 askSecret: { await credentialPrompter.ask($0) })
             connector.autoTrustNewKeys = LaunchOptions.autoTrustNew
+            connector.onStep = { progress.reached($0) }
             self.connector = connector
             factory = { size in try await connector.connect(host, size: size) }
         case .demo:
             let (connector, demoFactory) = Self.demoFactory(hostKeyPrompter: hostKeyPrompter,
-                                                            credentialPrompter: credentialPrompter)
+                                                            credentialPrompter: credentialPrompter,
+                                                            progress: progress)
             self.connector = connector
             factory = demoFactory
         }
@@ -85,7 +99,8 @@ final class SessionController: ObservableObject {
     /// The demo session, optionally preceded by the real host key prompt
     /// (-demoHostKey) and the real password prompt (-demoAuth), so both can be
     /// seen and screenshotted without a server.
-    private static func demoFactory(hostKeyPrompter: HostKeyPrompter, credentialPrompter: CredentialPrompter)
+    private static func demoFactory(hostKeyPrompter: HostKeyPrompter, credentialPrompter: CredentialPrompter,
+                                    progress: ConnectProgress)
         -> (HostConnector?, TransportFactory) {
         let scenario = LaunchOptions.demoHostKey
         let stall = LaunchOptions.demoStall ? DemoTransport.StallScript.screenshot : nil
@@ -96,7 +111,10 @@ final class SessionController: ObservableObject {
 
         guard let auth = LaunchOptions.demoAuth else {
             let factory: TransportFactory = { size in
+                progress.reached(.connecting)
+                try await demoConnectHold(progress: progress)
                 if let scenario {
+                    progress.reached(.verifyingHostKey)
                     try await demoHostKeyCheck(scenario: scenario, prompter: hostKeyPrompter)
                 }
                 return makeDemo(size)
@@ -126,8 +144,29 @@ final class SessionController: ObservableObject {
                 }
                 return await credentialPrompter.ask(request)
             })
+        connector.onStep = { progress.reached($0) }
         let host = HostProfile(name: "demo", hostname: "demo.example.net", username: "demo", auth: .password)
         return (connector, { size in try await connector.connect(host, size: size) })
+    }
+
+    /// -debugConnectHold <step>: walk the demo's connect through the steps a real one
+    /// shows, a beat each, and stay at the named one (the connecting card's screenshot).
+    private static func demoConnectHold(progress: ConnectProgress) async throws {
+        guard let hold = LaunchOptions.connectHold else { return }
+        let target: ConnectStep
+        switch hold {
+        case "hostKey": target = .verifyingHostKey
+        case "authenticating", "fail": target = .authenticating
+        default: target = .connecting
+        }
+        for step in ConnectStep.allCases where step <= target {
+            progress.reached(step)
+            try await Task.sleep(nanoseconds: 400_000_000)
+        }
+        if hold == "fail" {
+            throw TransportError.authFailed("Permission denied (publickey,password). (demo)")
+        }
+        try await Task.sleep(nanoseconds: 600_000_000_000)
     }
 
     private static func demoHostKeyCheck(scenario: String, prompter: HostKeyPrompter) async throws {
@@ -165,12 +204,15 @@ final class InMemoryCredentials: CredentialSource, @unchecked Sendable {
 struct SessionView: View {
     let target: SessionTarget
     @StateObject private var controller: SessionController
+    /// Called each time the session gets as far as running (last-connected time).
+    let onRunning: () -> Void
     /// Called with whether the session ever got as far as running.
     let onClose: (_ didRun: Bool) -> Void
 
-    init(target: SessionTarget, onClose: @escaping (_ didRun: Bool) -> Void) {
+    init(target: SessionTarget, onRunning: @escaping () -> Void = {}, onClose: @escaping (_ didRun: Bool) -> Void) {
         self.target = target
         _controller = StateObject(wrappedValue: SessionController(target: target))
+        self.onRunning = onRunning
         self.onClose = onClose
     }
 
@@ -178,10 +220,15 @@ struct SessionView: View {
         SessionContent(session: controller.session,
                        hostKeyPrompter: controller.hostKeyPrompter,
                        credentialPrompter: controller.credentialPrompter,
-                       carrierLabel: target.carrierLabel) {
+                       progress: controller.progress,
+                       carrierLabel: target.carrierLabel,
+                       endpoint: target.endpoint) {
             let didRun = controller.session.hasRun
             controller.close()
             onClose(didRun)
+        }
+        .onReceive(controller.session.$state) { state in
+            if state == .running { onRunning() }
         }
         .onDisappear { controller.close() }
     }
@@ -191,11 +238,13 @@ private struct SessionContent: View {
     @ObservedObject var session: TerminalSession
     @ObservedObject var hostKeyPrompter: HostKeyPrompter
     @ObservedObject var credentialPrompter: CredentialPrompter
+    let progress: ConnectProgress
     let carrierLabel: String
+    let endpoint: String?
     let close: () -> Void
 
     var body: some View {
-        TerminalScreen(session: session, carrierLabel: carrierLabel,
+        TerminalScreen(session: session, carrierLabel: carrierLabel, endpoint: endpoint, progress: progress,
                        inputEnabled: hostKeyPrompter.request == nil && credentialPrompter.request == nil,
                        onClose: close)
             .overlay {

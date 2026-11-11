@@ -45,20 +45,26 @@ final class CredentialPrompter: ObservableObject {
     }
 }
 
-/// The password / passphrase card over the terminal.
+/// The password / passphrase card over the terminal. After a rejection it says so,
+/// with the server's words, and the field starts in its problem state until you type.
 struct CredentialPromptView: View {
     let request: CredentialRequest
     let answer: (CredentialAnswer?) -> Void
 
     @State private var secret = ""
     @State private var save = false
-    @FocusState private var focused: Bool
+    @State private var edited = false
+    @FocusState private var focus: Field?
+    @Environment(\.palette) private var p
+    @AccessibilityFocusState private var titleFocused: Bool
+
+    enum Field: Hashable { case secret }
+
+    private var isPassword: Bool { request.kind == .password }
 
     private var title: String {
-        switch request.kind {
-        case .password: return "Password"
-        case .passphrase: return "Key passphrase"
-        }
+        if request.failure != nil { return isPassword ? "Try the password again" : "Try the passphrase again" }
+        return isPassword ? "Password" : "Key passphrase"
     }
 
     private var detail: String {
@@ -69,59 +75,83 @@ struct CredentialPromptView: View {
     }
 
     var body: some View {
-        ZStack {
-            Color.black.opacity(0.6).ignoresSafeArea()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Label(title, systemImage: request.kind == .password ? "lock" : "key.horizontal")
-                            .font(.title3.weight(.semibold))
+        OverlayCard {
+            VStack(alignment: .leading, spacing: Space.l) {
+                HStack(alignment: .top, spacing: Space.m) {
+                    PromptGlyph(symbol: isPassword ? "lock.fill" : "key.horizontal.fill",
+                                tint: request.failure != nil ? p.error.color : p.accent.color)
+                    VStack(alignment: .leading, spacing: Space.xxs) {
+                        Text(title)
+                            .font(.headline)
+                            .foregroundStyle(p.text.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.isHeader)
+                            .accessibilityFocused($titleFocused)
                         Text(detail)
-                            .font(.system(size: 13, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.7))
-                            .lineLimit(2)
+                            .font(Typeface.mono(13, relativeTo: .footnote))
+                            .foregroundStyle(p.textSecondary.color)
+                            .lineLimit(3)
                             .truncationMode(.middle)
                     }
-                    if let failure = request.failure {
-                        Label(failure, systemImage: "exclamationmark.triangle.fill")
-                            .font(.footnote)
-                            .foregroundStyle(Color(red: 1, green: 0.55, blue: 0.5))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    SecureField(title, text: $secret)
-                        .textContentType(request.kind == .password ? .password : nil)
-                        .font(.system(size: 16, design: .monospaced))
-                        .padding(10)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.5)))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.12)))
-                        .focused($focused)
-                        .submitLabel(.go)
-                        .onSubmit(submit)
-                    if request.canSave {
-                        Toggle("Save to Keychain", isOn: $save)
-                            .font(.subheadline)
-                    }
-                    HStack(spacing: 12) {
-                        Button { answer(nil) } label: { Text("Cancel").padding(.horizontal, 6) }
-                            .buttonStyle(.bordered)
-                        Button(action: submit) {
-                            Text("Connect").frame(maxWidth: .infinity).foregroundStyle(.black)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(secret.isEmpty)
-                    }
-                    .controlSize(.large)
                 }
-                .padding(18)
-                .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.11)))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.1)))
-                .frame(maxWidth: 480)
-                .padding(20)
-                .frame(maxWidth: .infinity)
+                if let failure = request.failure {
+                    rejection(failure)
+                }
+                PanelField(label: isPassword ? "Password" : "Passphrase", text: $secret,
+                           placeholder: isPassword ? "Password" : "Passphrase", secure: true,
+                           field: Field.secret, focus: $focus,
+                           problem: request.failure != nil && !edited ? "" : nil,
+                           showsMessages: false, passwordAutofill: isPassword, submit: .go) { submit() }
+                    .onChange(of: secret) { _, _ in edited = true }
+                if request.canSave {
+                    Toggle(isOn: $save) {
+                        VStack(alignment: .leading, spacing: Space.xxs) {
+                            Text("Save to Keychain").font(.subheadline.weight(.medium)).foregroundStyle(p.text.color)
+                            Text("Once it works. On this device only.").font(.footnote).foregroundStyle(p.textSecondary.color)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .tint(p.accent.color)
+                }
+                AdaptiveStack {
+                    Button { answer(nil) } label: { Text("Cancel").frame(maxWidth: .infinity) }
+                        .buttonStyle(KeycapButtonStyle(kind: .secondary))
+                    Button(action: submit) { Text(request.failure != nil ? "Try again" : "Connect").frame(maxWidth: .infinity) }
+                        .buttonStyle(KeycapButtonStyle(kind: .primary))
+                        .disabled(secret.isEmpty)
+                }
             }
-            .scrollBounceBehavior(.basedOnSize)
+            .padding(Space.xl)
         }
-        .onAppear { focused = true }
+        .onAppear {
+            focus = .secret
+            titleFocused = true
+        }
+    }
+
+    /// The server said no: a callout with the reason, not only a red field.
+    private func rejection(_ failure: String) -> some View {
+        HStack(alignment: .top, spacing: Space.s) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(p.error.color)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                Text(isPassword ? "That password didn't work." : "That passphrase didn't work.")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(p.text.color)
+                Text(failure)
+                    .font(Typeface.mono(12, relativeTo: .caption))
+                    .foregroundStyle(p.textSecondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(Space.m)
+        .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(p.error.color.opacity(0.10)))
+        .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+            .strokeBorder(p.error.color.opacity(0.45), lineWidth: 1))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Rejected. " + failure)
     }
 
     private func submit() {

@@ -40,6 +40,16 @@ final class HostStore: ObservableObject {
         try persist()
     }
 
+    /// Adds a new host right after `id` (at the end if there is no such host), then saves.
+    func insert(_ host: HostProfile, after id: UUID) throws {
+        if let index = hosts.firstIndex(where: { $0.id == id }) {
+            hosts.insert(host, at: index + 1)
+        } else {
+            hosts.append(host)
+        }
+        try persist()
+    }
+
     func delete(id: UUID) throws {
         hosts.removeAll { $0.id == id }
         try persist()

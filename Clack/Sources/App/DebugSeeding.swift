@@ -7,7 +7,7 @@ import ClackTransport
 /// passed in at launch time.
 @MainActor
 enum DebugSeeding {
-    static func apply(to hosts: HostStore) async {
+    static func apply(to hosts: HostStore, activity: HostActivityStore) async {
         if LaunchOptions.sampleHosts, hosts.hosts.isEmpty {
             let samples = [
                 HostProfile(name: "build box", hostname: "build.example.net", username: "deploy", auth: .password,
@@ -17,6 +17,11 @@ enum DebugSeeding {
                 HostProfile(name: "pi", hostname: "raspberrypi.local", username: "pi", auth: .password),
             ]
             for host in samples { try? hosts.save(host) }
+            // Last-connected times for the cards: minutes, a day, days, never.
+            let now = Date()
+            for (host, ago) in zip(samples, [4.0 * 60, 26 * 3600, nil, 5 * 86400] as [TimeInterval?]) {
+                if let ago { activity.markConnected(host.id, at: now.addingTimeInterval(-ago)) }
+            }
         }
         if LaunchOptions.sampleHosts, KnownHostsStore.shared.isEmpty {
             let samples: [(String, Int, HostKey)] = [
@@ -34,8 +39,32 @@ enum DebugSeeding {
             }
         }
 
+        if LaunchOptions.sampleKeys {
+            await seedSampleKeys(into: hosts)
+        }
+
         if let spec = LaunchOptions.seedHost {
             await seedHost(spec, into: hosts)
+        }
+    }
+
+    /// Example keys for the keys screens: placeholder text in the OpenSSH armour (the
+    /// store only checks the armour), never real key material. "build box" and "pi"
+    /// are pointed at the first, so its "used by" line and delete warning show.
+    private static func seedSampleKeys(into hosts: HostStore) async {
+        let store = CredentialStore.shared
+        var keys = (try? await store.listKeys()) ?? []
+        let placeholder = "-----BEGIN OPENSSH PRIVATE KEY-----\nc2FtcGxlIGtleSBmb3Igc2NyZWVuc2hvdHMsIG5vdCBhIGtleQ==\n-----END OPENSSH PRIVATE KEY-----"
+        for name in ["laptop ed25519", "work yubikey", "backup rsa 4096"] where !keys.contains(where: { $0.name == name }) {
+            if let key = try? await store.importKey(name: name, openSSH: placeholder, passphrase: nil) {
+                keys.append(key)
+            }
+        }
+        guard let laptop = keys.first(where: { $0.name == "laptop ed25519" }) else { return }
+        for name in ["build box", "pi"] {
+            guard var host = hosts.host(matching: name) else { continue }
+            host.auth = .key(id: laptop.id)
+            try? hosts.save(host)
         }
     }
 

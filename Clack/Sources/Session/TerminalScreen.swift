@@ -1,20 +1,42 @@
 import SwiftUI
 
-/// The terminal: full screen, a slim bar with a close button, and an ended/error
-/// panel. Knows only `TerminalSession` (and through it `TerminalTransport`), never
-/// SSH, so any transport can be dropped in.
+/// The terminal: full screen, a quiet session bar, and cards for connecting and for
+/// a session that ended. Knows only `TerminalSession` (and through it
+/// `TerminalTransport`), never SSH, so any transport can be dropped in.
 struct TerminalScreen: View {
     @ObservedObject var session: TerminalSession
     /// Shown in the bar: "ssh", "mosh", "demo".
     var carrierLabel: String?
+    /// user@host:port, under the title on the cards.
+    var endpoint: String? = nil
+    /// Connect steps, when the session's factory reports them.
+    var progress: ConnectProgress? = nil
     /// False while something modal (e.g. a host key question) is over the terminal.
     var inputEnabled = true
     var onClose: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.palette) private var p
+    @StateObject private var controls = TerminalControls()
+    /// Paste or link waiting for an answer.
+    @State private var confirmation: ConfirmationRequest?
+
+    /// The key row's layout: the hide-keyboard key in the session bar (44 pt keys in
+    /// portrait on a 440 pt phone), or in the row (40 pt keys). See KeyRowVariant.
+    private var hideKeyInRow: Bool { KeyRowVariant.current == .hideKeyInRow }
 
     private var wantsKeyboard: Bool {
         guard inputEnabled else { return false }
         if case .ended = session.state { return false }
         return true
+    }
+
+    private var health: LinkHealth.State {
+        switch session.state {
+        case .idle, .connecting: return .connecting
+        case .running: return session.stalledSince == nil ? .live : .stalled
+        case .ended(let failure): return failure == nil ? .ended : .failed
+        }
     }
 
     var body: some View {
@@ -30,16 +52,86 @@ struct TerminalScreen: View {
                 } else {
                     bar
                 }
-                TerminalViewRepresentable(session: session, wantsKeyboard: wantsKeyboard)
+                TerminalViewRepresentable(session: session, controls: controls, wantsKeyboard: wantsKeyboard,
+                                          hideKeyInRow: hideKeyInRow)
                     .padding(.horizontal, 3)
                     .overlay(alignment: .top) { linkBanner }
+                    .overlay(alignment: .top) { sizeReadout }
                     .overlay { overlay }
             }
             .ignoresSafeArea(.container, edges: inEars ? .top : [])
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(p.terminal.background.color.ignoresSafeArea())
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
+        .animation(Motion.animation(reduceMotion: reduceMotion), value: session.state)
+        .confirmationPanel($confirmation)
+        .onReceive(controls.$pendingPaste) { text in
+            guard let text else { return }
+            confirmation = pasteConfirmation(text)
+        }
+        .onReceive(controls.$pendingLink) { url in
+            guard let url else { return }
+            confirmation = linkConfirmation(url)
+        }
+        .onChange(of: confirmation?.id) { _, id in
+            if id == nil {
+                controls.pendingPaste = nil
+                controls.pendingLink = nil
+            }
+        }
+    }
+
+    // MARK: Paste and links
+
+    private func pasteConfirmation(_ text: String) -> ConfirmationRequest {
+        let bracketed = controls.bracketedPaste
+        return ConfirmationRequest(
+            title: "Paste \(PasteGuard.lines(text).count) lines?",
+            message: bracketed
+                ? "The program asked for bracketed paste, so a shell holds it as one edit until you press return."
+                : "Each line can run as a command the moment it arrives. Check it first.",
+            detailCaption: PasteGuard.summary(text),
+            detail: PasteGuard.preview(text),
+            detailLineLimit: 1,
+            confirmTitle: "Paste", confirmSymbol: "doc.on.clipboard",
+            confirm: { [controls] in controls.sendPaste(text) })
+    }
+
+    private func linkConfirmation(_ url: URL) -> ConfirmationRequest {
+        let isMail = url.scheme?.lowercased() == "mailto"
+        return ConfirmationRequest(
+            title: isMail ? "Write an email?" : "Open this link?",
+            message: isMail ? "Opens your mail app." : "Opens in your browser. Check the address: anything printed in a terminal can be a link.",
+            detailCaption: isMail ? "Address" : (url.host ?? "Link"),
+            detail: [url.absoluteString],
+            confirmTitle: isMail ? "Write" : "Open", confirmSymbol: isMail ? "envelope" : "safari",
+            confirm: { UIApplication.shared.open(url) })
+    }
+
+    /// "15 pt · 80 × 24" while pinching, then gone.
+    @ViewBuilder private var sizeReadout: some View {
+        if let readout = controls.readout {
+            HStack(spacing: Space.s) {
+                Image(systemName: "textformat.size")
+                    .foregroundStyle(p.accent.color)
+                Text("\(Int(readout.size)) pt")
+                    .foregroundStyle(p.text.color)
+                Text("\(readout.cols) × \(readout.rows)")
+                    .foregroundStyle(p.textSecondary.color)
+            }
+            .font(Typeface.mono(14, .semibold, relativeTo: .subheadline))
+            .monospacedDigit()
+            .padding(.horizontal, Space.l)
+            .padding(.vertical, Space.s)
+            .background(Capsule().fill(p.surface.color))
+            .overlay(Capsule().strokeBorder(p.stroke.color, lineWidth: 1))
+            .padding(.top, Space.xl)
+            .allowsHitTesting(false)
+            .transition(.opacity)
+            .accessibilityHidden(true)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        }
     }
 
     // MARK: Bar
@@ -50,40 +142,64 @@ struct TerminalScreen: View {
             onClose()
         } label: {
             Image(systemName: "xmark")
-                .font(.system(size: 14, weight: .semibold))
-                .frame(width: 32, height: 28)
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(p.textSecondary.color)
+                .frame(width: 26, height: 26)
+                .background(Circle().fill(p.surface.color))
+                .frame(width: 40, height: 40)
                 .contentShape(Rectangle())
         }
         .accessibilityLabel("Close session")
     }
 
-    private var statusDot: some View {
-        Circle()
-            .fill(statusColor)
-            .frame(width: 7, height: 7)
+    private var healthGlyph: some View {
+        LinkHealthGlyph(state: health)
     }
 
     private var titleText: some View {
         Text(session.title)
-            .font(.system(size: 13, weight: .medium, design: .monospaced))
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(p.text.color)
             .lineLimit(1)
             .truncationMode(.middle)
+            .layoutPriority(-1)
+    }
+
+    /// Paste from the clipboard (the system paste control: no "allow paste?" prompt).
+    /// Several lines ask first.
+    @ViewBuilder private var pasteButton: some View {
+        if session.state == .running {
+            PasteKey(controls: controls, palette: p)
+                .frame(width: 32, height: 32)
+                .accessibilityLabel("Paste")
+            .frame(width: 40, height: 40)
+        }
+    }
+
+    /// Shows or hides the keyboard (when the key row has no hide key).
+    @ViewBuilder private var keyboardButton: some View {
+        if !hideKeyInRow && wantsKeyboard {
+            Button { controls.toggleKeyboard() } label: {
+                Image(systemName: controls.keyboardShown ? "keyboard.chevron.compact.down" : "keyboard")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(p.textSecondary.color)
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(controls.keyboardShown ? "Hide keyboard" : "Show keyboard")
+        }
     }
 
     @ViewBuilder private var carrierBadge: some View {
         if let carrierLabel {
-            Text(carrierLabel)
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.7))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .overlay(Capsule().stroke(Color.white.opacity(0.25)))
-                .accessibilityLabel("over " + carrierLabel)
+            CarrierBadge(label: carrierLabel)
         }
     }
 
     /// Predicted echo: Adaptive / Always / Never, saved for the app and applied to the
-    /// running session at once. Only when its transport offers predictions.
+    /// running session at once. Only when its transport offers predictions. The bolt
+    /// shows what it is doing: struck through (off), outline (armed, nothing to
+    /// predict), filled on a lit cap (predicted typing on screen now or just now).
     @ViewBuilder private var predictionMenu: some View {
         if session.offersPredictions {
             Menu {
@@ -102,61 +218,75 @@ struct TerminalScreen: View {
                 }
                 .pickerStyle(.inline)
                 Text(session.predictionMode.detail)
+                Text("Now: " + session.predictionActivity.spoken)
             } label: {
-                Image(systemName: session.predictionMode == .never ? "bolt.slash" : "bolt.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .frame(width: 28, height: 28)
+                PredictionGlyph(state: session.predictionActivity)
+                    .frame(width: 40, height: 40)
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel("Predictive echo: " + session.predictionMode.title)
+            .accessibilityLabel("Predictive echo, " + session.predictionMode.title)
+            .accessibilityValue(session.predictionActivity.spoken)
         }
     }
 
     /// Landscape (and phones without a notch): one slim row above the terminal.
     private var bar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: Space.s) {
             closeButton
-            statusDot
+            healthGlyph
             titleText
             carrierBadge
             Spacer(minLength: 0)
+            pasteButton
+            keyboardButton
             predictionMenu
         }
-        .foregroundStyle(.white.opacity(0.85))
-        .padding(.horizontal, 6)
-        .frame(height: 30)
-        .background(Color(white: 0.06).ignoresSafeArea(edges: [.top, .horizontal]))
+        .padding(.horizontal, 4)
+        .frame(height: 32)
+        // The bar has a fixed height (and in portrait, the space beside the island).
+        .dynamicTypeSize(...DynamicTypeSize.large)
+        .background(p.terminal.background.color.ignoresSafeArea(edges: [.top, .horizontal]))
     }
 
-    /// Portrait with a notch / island: close, status and carrier left of the island,
+    /// Portrait with a notch / island: close, health and carrier left of the island,
     /// the title right of it.
     private func earBar(height: CGFloat, width: CGFloat) -> some View {
         // The island (or notch) is about 126 pt wide, centred; keep 10 pt clear of it.
         let earWidth = max(60, (width - 126) / 2 - 10)
         // The screen's corner radius eats into the ears near the edge.
-        let edge: CGFloat = 16
+        let edge: CGFloat = 14
         return HStack(spacing: 0) {
-            HStack(spacing: 8) {
+            // With the keyboard key up here, the right ear holds three keys, so the
+            // title moves left in place of the carrier badge (the bolt, the cards and
+            // the landscape bar still say which carrier).
+            HStack(spacing: 6) {
                 closeButton
-                statusDot
-                carrierBadge
+                healthGlyph
+                if hideKeyInRow {
+                    carrierBadge
+                } else {
+                    titleText.accessibilityLabel(session.title + (carrierLabel.map { ", over " + $0 } ?? ""))
+                }
                 Spacer(minLength: 0)
             }
             .frame(width: earWidth - edge, alignment: .leading)
             Spacer(minLength: 0)
-            HStack(spacing: 4) {
-                titleText
+            HStack(spacing: 0) {
+                if hideKeyInRow { titleText }
                 Spacer(minLength: 0)
+                pasteButton
+                keyboardButton
                 predictionMenu
             }
+            .padding(.leading, Space.xs)
             .frame(width: earWidth - edge, alignment: .leading)
         }
-        .foregroundStyle(.white.opacity(0.85))
         .padding(.horizontal, edge)
         // Centre on the island, which sits a little above the middle of the band.
         .padding(.bottom, max(0, height - 60))
         .frame(height: height)
-        .background(Color.black)
+        .background(p.terminal.background.color)
+        .dynamicTypeSize(...DynamicTypeSize.large)
     }
 
     /// "No contact for 12 s" over the top of the terminal while the link is stalled.
@@ -165,25 +295,17 @@ struct TerminalScreen: View {
         if let since = session.stalledSince, session.state == .running {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 Label(LinkHealth.bannerText(stalledSince: since, now: context.date), systemImage: "wifi.exclamationmark")
-                    .font(.system(size: 12, weight: .medium, design: .monospaced))
-                    .foregroundStyle(LinkHealth.tint)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(Color(white: 0.1).opacity(0.92)))
-                    .overlay(Capsule().stroke(LinkHealth.tint.opacity(0.35)))
+                    .font(Typeface.mono(12, .medium, relativeTo: .caption))
+                    .foregroundStyle(p.stalled.color)
+                    .padding(.horizontal, Space.m)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(p.surface.color))
+                    .overlay(Capsule().strokeBorder(p.stalled.color.opacity(0.45), lineWidth: 1))
             }
-            .padding(.top, 6)
+            .padding(.top, Space.s)
             .allowsHitTesting(false)
             .transition(.opacity)
             .accessibilityAddTraits(.updatesFrequently)
-        }
-    }
-
-    private var statusColor: Color {
-        switch session.state {
-        case .running: return session.stalledSince == nil ? .green : .orange
-        case .connecting, .idle: return .yellow
-        case .ended(let failure): return failure == nil ? .gray : .red
         }
     }
 
@@ -192,83 +314,300 @@ struct TerminalScreen: View {
         case .idle, .running:
             EmptyView()
         case .connecting where inputEnabled:
-            HStack(spacing: 10) {
-                ProgressView().tint(.white)
-                Text("Connecting to \(session.title)")
-                    .font(.system(size: 14, design: .monospaced))
-                    .lineLimit(1)
+            if let progress {
+                ConnectingCard(title: session.title, endpoint: endpoint, carrier: carrierLabel ?? "ssh",
+                               progress: progress, cancel: {
+                                   session.disconnect()
+                                   onClose()
+                               })
+                .transition(.opacity)
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.12)))
         case .connecting:
             EmptyView()
         case .ended(let failure):
-            EndedPanel(failure: failure, reconnect: { session.reconnect() }, back: onClose)
+            EndedCard(title: session.title, endpoint: endpoint, failure: failure,
+                      ran: session.lastRunDuration,
+                      reconnect: { session.reconnect() }, back: onClose)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
         }
     }
 }
 
 enum LinkHealth {
-    static let tint = Color(red: 1, green: 0.78, blue: 0.4)
+    /// What the bar's glyph shows. Each state has its own shape, not only its colour.
+    enum State: Equatable {
+        case connecting, live, stalled, ended, failed
+
+        var spoken: String {
+            switch self {
+            case .connecting: return "Connecting"
+            case .live: return "Link live"
+            case .stalled: return "Link stalled"
+            case .ended: return "Session ended"
+            case .failed: return "Connection failed"
+            }
+        }
+    }
 
     /// "No contact for 12 s", "No contact for 2 min 05 s", "No contact for 1 h 03 min".
     static func bannerText(stalledSince since: Date, now: Date) -> String {
-        let seconds = max(0, Int(now.timeIntervalSince(since)))
-        let duration: String
-        if seconds < 60 {
-            duration = "\(seconds) s"
-        } else if seconds < 3600 {
-            duration = String(format: "%d min %02d s", seconds / 60, seconds % 60)
-        } else {
-            duration = String(format: "%d h %02d min", seconds / 3600, (seconds % 3600) / 60)
-        }
-        return "No contact for " + duration
+        "No contact for " + duration(max(0, Int(now.timeIntervalSince(since))))
+    }
+
+    /// "40 s", "2 min 05 s", "1 h 03 min".
+    static func duration(_ seconds: Int) -> String {
+        if seconds < 60 { return "\(seconds) s" }
+        if seconds < 3600 { return String(format: "%d min %02d s", seconds / 60, seconds % 60) }
+        return String(format: "%d h %02d min", seconds / 3600, (seconds % 3600) / 60)
     }
 }
 
-private struct EndedPanel: View {
+/// The session bar's link health: a filled dot (live), a dashed ring (connecting), a
+/// triangle (stalled), a square (ended), a cross (failed).
+struct LinkHealthGlyph: View {
+    let state: LinkHealth.State
+    @Environment(\.palette) private var p
+
+    var body: some View {
+        Group {
+            switch state {
+            case .live:
+                Circle().fill(p.live.color).frame(width: 8, height: 8)
+            case .connecting:
+                Circle().strokeBorder(p.textSecondary.color, style: StrokeStyle(lineWidth: 1.5, dash: [2, 2]))
+                    .frame(width: 10, height: 10)
+            case .stalled:
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(p.stalled.color)
+            case .ended:
+                RoundedRectangle(cornerRadius: 1.5).fill(p.textTertiary.color).frame(width: 8, height: 8)
+            case .failed:
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .heavy))
+                    .foregroundStyle(p.error.color)
+            }
+        }
+        .frame(width: 14, height: 14)
+        .accessibilityElement()
+        .accessibilityLabel(state.spoken)
+    }
+}
+
+/// While connecting: where the attempt is, instead of a blank terminal.
+private struct ConnectingCard: View {
+    let title: String
+    let endpoint: String?
+    let carrier: String
+    @ObservedObject var progress: ConnectProgress
+    let cancel: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.palette) private var p
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.l) {
+            CardTitle(title: title, endpoint: endpoint, carrier: carrier)
+            VStack(alignment: .leading, spacing: Space.m) {
+                ForEach(ConnectStep.allCases, id: \.self) { step in
+                    stepRow(step)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            Button(action: cancel) { Text("Cancel").frame(maxWidth: .infinity) }
+                .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+        }
+        .padding(Space.xl)
+        .frame(maxWidth: 400)
+        .background(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).fill(p.surface.color))
+        .overlay(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).strokeBorder(p.stroke.color, lineWidth: 1))
+        .padding(.horizontal, Space.gutter)
+    }
+
+    private func stepRow(_ step: ConnectStep) -> some View {
+        let done = step < progress.step
+        let active = step == progress.step
+        return HStack(spacing: Space.m) {
+            ZStack {
+                if done {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(p.live.color)
+                } else if active {
+                    if reduceMotion {
+                        Image(systemName: "circle.inset.filled").foregroundStyle(p.accent.color)
+                    } else {
+                        ProgressView().controlSize(.small).tint(p.accent.color)
+                    }
+                } else {
+                    Image(systemName: "circle").foregroundStyle(p.stroke.color)
+                }
+            }
+            .font(.body)
+            .frame(width: 22, height: 22)
+            Text(step.title(carrier: carrier))
+                .font(.subheadline.weight(active ? .semibold : .regular))
+                .foregroundStyle(active ? p.text.color : done ? p.textSecondary.color : p.textTertiary.color)
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(step.title(carrier: carrier) + (done ? ", done" : active ? ", in progress" : ", waiting"))
+    }
+}
+
+/// Host name, endpoint and carrier at the top of the session cards.
+private struct CardTitle: View {
+    let title: String
+    let endpoint: String?
+    let carrier: String
+    @Environment(\.palette) private var p
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xxs) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(p.text.color)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                CarrierBadge(label: carrier)
+                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+            }
+            if let endpoint {
+                Text(endpoint)
+                    .font(Typeface.mono(13, relativeTo: .footnote))
+                    .foregroundStyle(p.textSecondary.color)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+    }
+}
+
+/// The session is over: why, for how long it ran, and the two ways on.
+private struct EndedCard: View {
+    @Environment(\.palette) private var p
+    let title: String
+    let endpoint: String?
     let failure: String?
+    let ran: TimeInterval?
     let reconnect: () -> Void
     let back: () -> Void
+
+    private var endedTitle: some View {
+        Label {
+            Text(failure == nil ? "Session ended" : "Connection failed")
+        } icon: {
+            if failure == nil {
+                RoundedRectangle(cornerRadius: 2).fill(p.textSecondary.color).frame(width: 11, height: 11)
+            } else {
+                Image(systemName: "xmark.octagon.fill").foregroundStyle(p.error.color)
+            }
+        }
+        .font(.headline)
+        .foregroundStyle(failure == nil ? p.text.color : p.error.color)
+    }
+
+    @ViewBuilder private var ranText: some View {
+        if let ran, ran > 0 {
+            Text("ran " + LinkHealth.duration(Int(ran)))
+                .font(Typeface.mono(12, relativeTo: .caption))
+                .foregroundStyle(p.textTertiary.color)
+        }
+    }
 
     var body: some View {
         // At the bottom, lightly dimmed, so the session's last output stays readable.
         ZStack(alignment: .bottom) {
-            Color.black.opacity(0.3)
-            VStack(alignment: .leading, spacing: 14) {
-                Label(failure == nil ? "Session ended" : "Connection failed",
-                      systemImage: failure == nil ? "checkmark.circle" : "exclamationmark.triangle.fill")
-                    .font(.headline)
-                    .foregroundStyle(failure == nil ? Color.white : Color.red)
+            Color.black.opacity(0.35)
+            VStack(alignment: .leading, spacing: Space.l) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: Space.s) { endedTitle; Spacer(minLength: 0); ranText }
+                    VStack(alignment: .leading, spacing: Space.xs) { endedTitle; ranText }
+                }
+                Text(endpoint.map { title + "  ·  " + $0 } ?? title)
+                    .font(Typeface.mono(13, relativeTo: .footnote))
+                    .foregroundStyle(p.textSecondary.color)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                 if let failure {
                     Text(failure)
-                        .font(.system(size: 13, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.85))
+                        .font(Typeface.mono(13, relativeTo: .footnote))
+                        .foregroundStyle(p.text.color)
                         .lineLimit(10)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(Space.m)
+                        .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(p.canvas.color))
                 }
-                HStack(spacing: 12) {
+                AdaptiveStack {
                     Button(action: back) {
-                        Text("Back to hosts").frame(maxWidth: .infinity)
+                        Label("Hosts", systemImage: "chevron.left").frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(KeycapButtonStyle(kind: .secondary))
                     Button(action: reconnect) {
                         Label("Reconnect", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
-                            .foregroundStyle(.black)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(KeycapButtonStyle(kind: .primary))
                 }
-                .controlSize(.large)
             }
-            .padding(18)
-            .frame(maxWidth: 420)
-            .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.11)))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.08)))
-            .padding(.horizontal, 16)
-            .padding(.bottom, 16)
+            .padding(Space.xl)
+            .frame(maxWidth: 440)
+            .background(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).fill(p.surface.color))
+            .overlay(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).strokeBorder(p.stroke.color, lineWidth: 1))
+            .padding(.horizontal, Space.gutter)
+            .padding(.bottom, Space.gutter)
         }
+    }
+}
+
+/// The session bar's predictive-echo bolt. Each state has its own shape, not only its
+/// colour: off is a struck-through bolt; armed an outline bolt; covering a filled bolt
+/// on a lit cap (like a latched modifier). No animation: it changes in place, so it
+/// never pulls the eye while typing.
+struct PredictionGlyph: View {
+    let state: PredictionIndicator.State
+    @Environment(\.palette) private var p
+
+    var body: some View {
+        ZStack {
+            switch state {
+            case .off:
+                Image(systemName: "bolt.slash")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(p.textTertiary.color)
+            case .armed:
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(p.stroke.color, lineWidth: 1)
+                    .frame(width: 24, height: 24)
+                Image(systemName: "bolt")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(p.textSecondary.color)
+            case .covering:
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(p.accent.color)
+                    .frame(width: 24, height: 24)
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(p.onAccent.color)
+            }
+        }
+        .frame(width: 24, height: 24)
+        .transaction { $0.animation = nil }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Where the hide-keyboard key lives.
+/// - `.keyboardKeyInBar` (the default): in the session bar, as a show/hide keyboard
+///   key. The row is 10 slots: 44 pt keys on a 440 pt phone in portrait, the same
+///   pitch as the keyboard's letter keys under it, with three symbols visible.
+/// - `.hideKeyInRow` (phase 1): at the right end of the row. 11 slots: 40 pt keys.
+/// `-debugKeyRow classic` brings back the second for one run (comparison shots).
+enum KeyRowVariant {
+    case hideKeyInRow, keyboardKeyInBar
+
+    static var current: KeyRowVariant {
+        #if DEBUG
+        if LaunchOptions.keyRow == "classic" { return .hideKeyInRow }
+        #endif
+        return .keyboardKeyInBar
     }
 }

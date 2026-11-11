@@ -36,6 +36,15 @@ targets:
         UILaunchScreen:
           UIColorName: LaunchBackground
         UIRequiresFullScreen: true
+        # JetBrains Mono NL (SIL OFL 1.1, see Clack/Resources/Fonts/JetBrainsMono-OFL.txt):
+        # the terminal font and the app's data labels.
+        UIAppFonts:
+          - JetBrainsMonoNL-Regular.ttf
+          - JetBrainsMonoNL-Italic.ttf
+          - JetBrainsMonoNL-Bold.ttf
+          - JetBrainsMonoNL-BoldItalic.ttf
+          - JetBrainsMonoNL-Medium.ttf
+          - JetBrainsMonoNL-SemiBold.ttf
         UIUserInterfaceStyle: Dark
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -51,7 +60,10 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: 8N87FTKWXL
+        # AppIcon: the dark keycap with a prompt legend. The orange Esc keycap is the
+        # alternate (AppIcon-Esc); both come from tools/icon/make_icon.py.
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: AppIcon-Esc
         MARKETING_VERSION: "0.1"
         CURRENT_PROJECT_VERSION: "1"
     scheme:

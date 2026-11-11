@@ -1,0 +1,23 @@
+Clack bundles the following third-party and generated assets.
+
+JetBrains Mono NL 2.304 (Regular, Italic, Bold, Bold Italic, Medium, SemiBold)
+  Files:   Clack/Resources/Fonts/JetBrainsMonoNL-*.ttf
+  Source:  https://github.com/JetBrains/JetBrainsMono/releases/tag/v2.304
+           (JetBrainsMono-2.304.zip, sha256 6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf)
+  Licence: SIL Open Font License 1.1, Copyright 2020 The JetBrains Mono Project Authors.
+           Full text: Clack/Resources/Fonts/JetBrainsMono-OFL.txt (shipped in the app bundle).
+           The OFL allows bundling the fonts in an application, including commercially;
+           the fonts may not be sold on their own.
+
+Key click sound
+  File:    Clack/Resources/Sounds/key-click.wav
+  Source:  synthesised by tools/sounds/make_click.py (no samples used); the project's own work.
+  Licence: CC0 1.0 (public domain dedication).
+
+App icon (AppIcon, and the alternate AppIcon-Esc)
+  Files:   Clack/Resources/Assets.xcassets/AppIcon.appiconset/*.png,
+           Clack/Resources/Assets.xcassets/AppIcon-Esc.appiconset/*.png
+  Source:  drawn procedurally by tools/icon/make_icon.py (no third-party art); the
+           "esc" legend of the alternate is set in the bundled JetBrains Mono NL Bold
+           (SIL OFL 1.1 allows using the font to produce images).
+  Licence: CC0 1.0 (public domain dedication), the project's own work.
