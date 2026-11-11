@@ -63,6 +63,17 @@ public enum Credential: Sendable {
     /// OpenSSH-format private key text ("-----BEGIN OPENSSH PRIVATE KEY-----"), plus
     /// its passphrase if it is encrypted.
     case privateKey(openSSH: String, passphrase: String?)
+    /// A private key held as an object instead of text: a Secure Enclave key, whose
+    /// private half can't be read out at all (or a software stand-in for one in tests).
+    case signingKey(any SigningKey)
+}
+
+/// A private key the caller already holds as a live key object. Opaque to the
+/// contract: the transport that made it knows how to sign with it (ClackSSH's
+/// `SSHSigningKey`); any other conformance is refused at connect time.
+public protocol SigningKey: Sendable {
+    /// SSH public key algorithm, e.g. "ecdsa-sha2-nistp256".
+    var algorithm: String { get }
 }
 
 /// What the server presented, for trust-on-first-use.

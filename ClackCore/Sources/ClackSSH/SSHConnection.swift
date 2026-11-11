@@ -91,6 +91,12 @@ final class SSHConnection: @unchecked Sendable {
             } catch let failure as PrivateKeyParser.Failure {
                 throw TransportError.authFailed(failure.message)
             }
+        case .signingKey(let handle):
+            // swift-nio-ssh signs with it directly (Secure Enclave keys included).
+            guard let key = handle as? SSHSigningKey else {
+                throw TransportError.authFailed("This kind of key (\(handle.algorithm)) can't be used for SSH.")
+            }
+            offer = .privateKey(.init(privateKey: key.key))
         }
 
         let failures = FirstError()
