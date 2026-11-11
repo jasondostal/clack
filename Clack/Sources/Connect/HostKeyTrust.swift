@@ -63,6 +63,12 @@ enum HostKeyTrust {
     }
 
     static func endpoint(hostname: String, port: Int) -> String {
-        port == 22 ? hostname : "\(hostname):\(port)"
+        if port == 22 { return hostname }
+        // An IPv6 literal needs brackets before a port.
+        return hostname.contains(":") ? "[\(hostname)]:\(port)" : "\(hostname):\(port)"
+    }
+
+    static func endpoint(hostname: String, port: Int, username: String) -> String {
+        "\(username)@" + endpoint(hostname: hostname, port: port)
     }
 }

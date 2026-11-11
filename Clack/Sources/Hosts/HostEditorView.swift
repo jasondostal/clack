@@ -4,6 +4,8 @@ import SwiftUI
 /// Add or edit a host. Secrets go to the Keychain, the rest to the host store.
 struct HostEditorView: View {
     let original: HostProfile?
+    /// Prefills a new host (saving a quick-connect session). Ignored when editing.
+    var template: HostProfile? = nil
 
     @EnvironmentObject private var hosts: HostStore
     @Environment(\.dismiss) private var dismiss
@@ -17,6 +19,7 @@ struct HostEditorView: View {
     @State private var password = ""
     @State private var hasSavedPassword = false
     @State private var startupCommand = ""
+    @State private var carrier: Carrier = .ssh
     @State private var keys: [StoredKeyInfo] = []
     @State private var importingKey = false
     @State private var errorMessage: String?
@@ -47,6 +50,14 @@ struct HostEditorView: View {
                 }
 
                 Section {
+                    CarrierPicker(carrier: $carrier)
+                } header: {
+                    Text("Connection")
+                } footer: {
+                    Text(CarrierPicker.note)
+                }
+
+                Section {
                     Picker("Authentication", selection: $usesKey) {
                         Text("Password").tag(false)
                         Text("Private key").tag(true)
@@ -60,12 +71,12 @@ struct HostEditorView: View {
                         }
                         Button { importingKey = true } label: { Label("Import a key…", systemImage: "square.and.arrow.down") }
                     } else {
-                        SecureField(hasSavedPassword ? "Saved (type to replace)" : "Password", text: $password)
+                        SecureField(hasSavedPassword ? "Saved (type to replace)" : "Password (optional)", text: $password)
                             .textContentType(.password)
                     }
                 } footer: {
                     Text(usesKey ? "Keys are stored in the Keychain on this device only."
-                                 : "Stored in the Keychain on this device only.")
+                                 : "Stored in the Keychain on this device only. Leave empty to be asked each time.")
                 }
 
                 Section {
@@ -83,7 +94,7 @@ struct HostEditorView: View {
                     Section { Text(problem).foregroundStyle(.orange).font(.footnote) }
                 }
             }
-            .navigationTitle(original == nil ? "New host" : "Edit host")
+            .navigationTitle(original != nil ? "Edit host" : template != nil ? "Save host" : "New host")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -121,16 +132,19 @@ struct HostEditorView: View {
 
     private func load() async {
         guard !loaded else { return }
-        if let original {
-            name = original.name
-            hostname = original.hostname
-            port = String(original.port)
-            username = original.username
-            startupCommand = original.startupCommand ?? ""
-            switch original.auth {
+        if let source = original ?? template {
+            name = source.name
+            hostname = source.hostname
+            port = String(source.port)
+            username = source.username
+            startupCommand = source.startupCommand ?? ""
+            carrier = source.carrier
+            switch source.auth {
             case .password: usesKey = false
             case .key(let id): usesKey = true; keyID = id
             }
+        }
+        if let original {
             hasSavedPassword = (try? await CredentialStore.shared.password(hostID: original.id)) != nil
         }
         keys = (try? await CredentialStore.shared.listKeys()) ?? []
@@ -143,13 +157,14 @@ struct HostEditorView: View {
         defer { saving = false }
         let trimmedHost = hostname.trimmingCharacters(in: .whitespaces)
         let command = startupCommand.trimmingCharacters(in: .whitespaces)
-        var host = original ?? HostProfile(name: "", hostname: "", username: "", auth: .password)
+        var host = original ?? template ?? HostProfile(name: "", hostname: "", username: "", auth: .password)
         host.name = name.trimmingCharacters(in: .whitespaces).isEmpty ? trimmedHost : name.trimmingCharacters(in: .whitespaces)
         host.hostname = trimmedHost
         host.port = portNumber
         host.username = username.trimmingCharacters(in: .whitespaces)
         host.auth = usesKey ? .key(id: keyID!) : .password
         host.startupCommand = command.isEmpty ? nil : command
+        host.carrier = carrier
         do {
             if usesKey {
                 try await CredentialStore.shared.deletePassword(hostID: host.id)

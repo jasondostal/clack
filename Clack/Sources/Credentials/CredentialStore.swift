@@ -10,21 +10,21 @@ struct StoredKeyInfo: Identifiable, Equatable, Sendable {
 
 enum CredentialError: LocalizedError, Equatable {
     case keychain(OSStatus)
-    case missingPassword
     case missingKey
     case notOpenSSHKey
+    case promptCancelled
 
     var errorDescription: String? {
         switch self {
         case .keychain(let status):
             let message = SecCopyErrorMessageString(status, nil) as String? ?? "status \(status)"
             return "Keychain: \(message)"
-        case .missingPassword:
-            return "No password is saved for this host. Edit the host to add one."
         case .missingKey:
             return "The private key this host uses is no longer in the Keychain. Edit the host to pick another."
         case .notOpenSSHKey:
             return "That isn't an OpenSSH private key (it should start with -----BEGIN OPENSSH PRIVATE KEY-----)."
+        case .promptCancelled:
+            return "Not connected: no password or passphrase entered."
         }
     }
 }
@@ -34,7 +34,7 @@ enum CredentialError: LocalizedError, Equatable {
 ///
 /// Items are generic passwords, this-device-only and available when unlocked, so
 /// they never sync through iCloud Keychain or land in an unencrypted backup.
-final class CredentialStore: @unchecked Sendable {
+final class CredentialStore: CredentialSource, @unchecked Sendable {
     static let shared = CredentialStore()
 
     private let passwordService: String
@@ -112,18 +112,25 @@ final class CredentialStore: @unchecked Sendable {
         try await run { try Self.delete(service: self.keyService, account: id.uuidString) }
     }
 
-    /// The secret material for one connection attempt.
-    func credential(for host: HostProfile) async throws -> Credential {
-        switch host.auth {
-        case .password:
-            guard let password = try await password(hostID: host.id) else { throw CredentialError.missingPassword }
-            return .password(password)
-        case .key(let id):
-            let data = try await run { try Self.read(service: self.keyService, account: id.uuidString) }
-            guard let data, let payload = try? JSONDecoder().decode(KeyPayload.self, from: data) else {
+    /// A stored key's text, passphrase (if saved) and display name.
+    func keyMaterial(id: UUID) async throws -> StoredKeyMaterial? {
+        try await run {
+            guard let (data, label) = try Self.readWithLabel(service: self.keyService, account: id.uuidString),
+                  let payload = try? JSONDecoder().decode(KeyPayload.self, from: data) else { return nil }
+            return StoredKeyMaterial(name: label ?? "key", openSSH: payload.openSSH, passphrase: payload.passphrase)
+        }
+    }
+
+    /// Saves (replaces) the passphrase stored with a key.
+    func setPassphrase(_ passphrase: String, keyID: UUID) async throws {
+        try await run {
+            guard let (data, label) = try Self.readWithLabel(service: self.keyService, account: keyID.uuidString),
+                  var payload = try? JSONDecoder().decode(KeyPayload.self, from: data) else {
                 throw CredentialError.missingKey
             }
-            return .privateKey(openSSH: payload.openSSH, passphrase: payload.passphrase)
+            payload.passphrase = passphrase.isEmpty ? nil : passphrase
+            try Self.upsert(service: self.keyService, account: keyID.uuidString, label: label,
+                            data: try JSONEncoder().encode(payload))
         }
     }
 
@@ -155,6 +162,23 @@ final class CredentialStore: @unchecked Sendable {
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess else { throw CredentialError.keychain(status) }
         return result as? Data
+    }
+
+    private static func readWithLabel(service: String, account: String) throws -> (Data, String?)? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecReturnData as String: true,
+            kSecReturnAttributes as String: true,
+        ]
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw CredentialError.keychain(status) }
+        guard let attrs = result as? [String: Any], let data = attrs[kSecValueData as String] as? Data else { return nil }
+        return (data, attrs[kSecAttrLabel as String] as? String)
     }
 
     private static func upsert(service: String, account: String, label: String?, data: Data) throws {

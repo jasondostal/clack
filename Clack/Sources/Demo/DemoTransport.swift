@@ -18,11 +18,40 @@ final class DemoTransport: TerminalTransport, @unchecked Sendable {
     private var size: TerminalSize
     private var line: [UInt8] = []
 
-    init(size: TerminalSize) {
+    /// Makes the demo report a stalled link, then recover, like mosh on a dead network.
+    struct StallScript: Sendable {
+        /// Seconds after start to report `.stalled`.
+        var stallAfter: Double
+        /// How long before that report the last contact was (mosh notices a stall late).
+        var silentFor: Double
+        /// Seconds after start to report `.live` again.
+        var liveAfter: Double
+
+        /// Stalled from about 1 s in (reading "No contact for 10 s" by then), live at 25 s.
+        static let screenshot = StallScript(stallAfter: 1, silentFor: 8, liveAfter: 25)
+    }
+
+    init(size: TerminalSize, stall: StallScript? = nil) {
         (events, continuation) = AsyncStream.makeStream(of: TransportEvent.self, bufferingPolicy: .unbounded)
         self.size = size
         lock.withLock {
             emit(Self.testScreen(size: size) + Self.prompt)
+        }
+        if let stall {
+            DispatchQueue.global().asyncAfter(deadline: .now() + stall.stallAfter) { [weak self] in
+                self?.report(.stalled(since: Date().addingTimeInterval(-stall.silentFor)))
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + stall.liveAfter) { [weak self] in
+                self?.report(.live)
+            }
+        }
+    }
+
+    private func report(_ connectivity: Connectivity) {
+        lock.withLock {
+            // Never after `.closed`.
+            guard !isClosed else { return }
+            continuation.yield(.connectivity(connectivity))
         }
     }
 
