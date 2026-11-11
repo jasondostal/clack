@@ -82,7 +82,9 @@ import Foundation
 ///                                 iCloud sync against an in-memory store (never the
 ///                                 real one) in that state: "full" pads it to the
 ///                                 budget so hosts can't be written; with -debugSettings
-///                                 the Sync section shows it
+///                                 Settings opens at its iCloud section
+///     -debugSyncAsk on|off        with -debugSettings: the "Sync keys and passwords"
+///                                 confirmation for turning it on (or off)
 enum LaunchOptions {
     private static var defaults: UserDefaults { .standard }
 
@@ -144,6 +146,7 @@ enum LaunchOptions {
     static var selectAll: Bool { defaults.bool(forKey: "debugSelectAll") }
     static var deleteHost: String? { defaults.string(forKey: "debugDeleteHost") }
     static var syncState: String? { defaults.string(forKey: "debugSync") }
+    static var syncAsk: String? { defaults.string(forKey: "debugSyncAsk") }
     static var typeInterval: Double? {
         let ms = defaults.double(forKey: "debugTypeInterval")
         return ms > 0 ? ms / 1000 : nil

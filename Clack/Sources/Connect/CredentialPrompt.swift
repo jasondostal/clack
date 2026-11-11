@@ -107,7 +107,8 @@ struct CredentialPromptView: View {
                     Toggle(isOn: $save) {
                         VStack(alignment: .leading, spacing: Space.xxs) {
                             Text("Save to Keychain").font(.subheadline.weight(.medium)).foregroundStyle(p.text.color)
-                            Text("Once it works. On this device only.").font(.footnote).foregroundStyle(p.textSecondary.color)
+                            Text(CredentialStore.shared.synchronizes ? "Once it works. Syncs through iCloud Keychain."
+                                                                     : "Once it works. On this device only.").font(.footnote).foregroundStyle(p.textSecondary.color)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }

@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// App settings: theme, terminal text size, the accessory row's feel and predicted
-/// echo, plus acknowledgements. Picking a theme recolours everything in place.
+/// App settings: theme, terminal text size, the accessory row's feel, predicted echo
+/// and iCloud sync, plus acknowledgements. Picking a theme recolours everything in place.
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.palette) private var p
@@ -10,8 +10,23 @@ struct SettingsView: View {
     @AppStorage(AppSettings.keyHapticsKey) private var keyHaptics = true
     @AppStorage(AppSettings.predictionModeKey) private var predictionMode = PredictionMode.adaptive.rawValue
     @AppStorage(TerminalFontSize.key) private var fontSize = Double(TerminalFontSize.standard)
+    @State private var confirmation: ConfirmationRequest?
 
     var body: some View {
+        ScrollViewReader { proxy in
+            panel
+            #if DEBUG
+            .task {
+                // -debugSync: open at the iCloud section.
+                guard LaunchOptions.syncState != nil else { return }
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                proxy.scrollTo(SyncSettingsSection.id, anchor: .top)
+            }
+            #endif
+        }
+    }
+
+    private var panel: some View {
         PanelScaffold(title: "Settings", close: { dismiss() }) {
             Color.clear.frame(width: 44, height: 44)
         } content: {
@@ -48,6 +63,7 @@ struct SettingsView: View {
                 .cardBackground()
                 SectionNote("The bolt in the session bar shows it working: outline while armed, filled while predicted typing is on screen, struck through when off.")
             }
+            SyncSettingsSection(confirmation: $confirmation).id(SyncSettingsSection.id)
             PanelSection("Acknowledgements") {
                 VStack(alignment: .leading, spacing: Space.s) {
                     Text("JetBrains Mono, © 2020 The JetBrains Mono Project Authors, under the SIL Open Font License 1.1 (included with the app).")
@@ -61,6 +77,7 @@ struct SettingsView: View {
                 .cardBackground()
             }
         }
+        .confirmationPanel($confirmation)
         #if DEBUG
         .task {
             // -debugSelectTheme a|b: pick a theme a moment after opening (in-place switch shot).
