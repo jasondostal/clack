@@ -7,7 +7,7 @@ import ClackTransport
 /// passed in at launch time.
 @MainActor
 enum DebugSeeding {
-    static func apply(to hosts: HostStore) async {
+    static func apply(to hosts: HostStore, activity: HostActivityStore) async {
         if LaunchOptions.sampleHosts, hosts.hosts.isEmpty {
             let samples = [
                 HostProfile(name: "build box", hostname: "build.example.net", username: "deploy", auth: .password,
@@ -17,6 +17,11 @@ enum DebugSeeding {
                 HostProfile(name: "pi", hostname: "raspberrypi.local", username: "pi", auth: .password),
             ]
             for host in samples { try? hosts.save(host) }
+            // Last-connected times for the cards: minutes, a day, days, never.
+            let now = Date()
+            for (host, ago) in zip(samples, [4.0 * 60, 26 * 3600, nil, 5 * 86400] as [TimeInterval?]) {
+                if let ago { activity.markConnected(host.id, at: now.addingTimeInterval(-ago)) }
+            }
         }
         if LaunchOptions.sampleHosts, KnownHostsStore.shared.isEmpty {
             let samples: [(String, Int, HostKey)] = [
