@@ -118,6 +118,39 @@ extension AcceptsUserAuthMessages {
         return .event(NIOUserAuthBannerEvent(message: message.message, languageTag: message.languageTag))
     }
 
+    // CLACK PATCH (RSA, keyboard-interactive)
+    mutating func receiveExtInfo(
+        _ message: SSHMessage.ExtInfoMessage
+    ) throws -> SSHConnectionStateMachine.StateMachineInboundProcessResult {
+        try self.userAuthStateMachine.receiveExtInfo(message)
+        return .noMessage
+    }
+
+    mutating func receiveUserAuthInfoRequest(
+        _ message: SSHMessage.UserAuthInfoRequestMessage
+    ) throws -> SSHConnectionStateMachine.StateMachineInboundProcessResult {
+        guard let future = try self.userAuthStateMachine.receiveUserAuthInfoRequest(message) else {
+            return .noMessage
+        }
+        return .possibleFutureMessage(future.map { SSHMultiMessage(.userAuthInfoResponse($0)) })
+    }
+
+    mutating func receiveUserAuthInfoResponse(
+        _ message: SSHMessage.UserAuthInfoResponseMessage
+    ) throws -> SSHConnectionStateMachine.StateMachineInboundProcessResult {
+        guard let future = try self.userAuthStateMachine.receiveUserAuthInfoResponse(message) else {
+            return .noMessage
+        }
+        let banner: SSHServerConfiguration.UserAuthBanner?
+        if case .server(let config) = role {
+            banner = config.banner
+        } else {
+            banner = nil
+        }
+        return .possibleFutureMessage(future.map { Self.transform($0, banner: banner) })
+    }
+    // END CLACK PATCH
+
     private static func transform(
         _ result: NIOSSHUserAuthenticationResponseMessage,
         banner: SSHServerConfiguration.UserAuthBanner? = nil
@@ -140,6 +173,8 @@ extension AcceptsUserAuthMessages {
             return SSHMultiMessage(.userAuthPKOK(message))
         case .disconnect(let disconnect):
             return SSHMultiMessage(.disconnect(disconnect))
+        case .infoRequest(let message):  // CLACK PATCH (RFC 4256)
+            return SSHMultiMessage(.userAuthInfoRequest(message))
         }
     }
 

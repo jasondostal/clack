@@ -42,6 +42,9 @@ extension NIOSSHSignature {
 
         case ecdsaP521(P521.Signing.ECDSASignature)
 
+        // CLACK PATCH (RSA): rsa-sha2-256 / rsa-sha2-512, the raw signature bytes.
+        case rsa(RSASignatureAlgorithm, RawBytes)
+
         internal enum RawBytes {
             case byteBuffer(ByteBuffer)
             case data(Data)
@@ -93,10 +96,13 @@ extension NIOSSHSignature.BackingSignature: Equatable {
             return lhs.rawRepresentation == rhs.rawRepresentation
         case (.ecdsaP521(let lhs), .ecdsaP521(let rhs)):
             return lhs.rawRepresentation == rhs.rawRepresentation
+        case (.rsa(let lhsAlgorithm, let lhs), .rsa(let rhsAlgorithm, let rhs)):  // CLACK PATCH (RSA)
+            return lhsAlgorithm == rhsAlgorithm && lhs == rhs
         case (.ed25519, _),
             (.ecdsaP256, _),
             (.ecdsaP384, _),
-            (.ecdsaP521, _):
+            (.ecdsaP521, _),
+            (.rsa, _):  // CLACK PATCH (RSA)
             return false
         }
     }
@@ -117,6 +123,10 @@ extension NIOSSHSignature.BackingSignature: Hashable {
         case .ecdsaP521(let sig):
             hasher.combine(3)
             hasher.combine(sig.rawRepresentation)
+        case .rsa(let algorithm, let bytes):  // CLACK PATCH (RSA)
+            hasher.combine(4)
+            hasher.combine(algorithm)
+            hasher.combine(bytes)
         }
     }
 }
@@ -134,6 +144,8 @@ extension ByteBuffer {
             return self.writeECDSAP384Signature(baseSignature: sig)
         case .ecdsaP521(let sig):
             return self.writeECDSAP521Signature(baseSignature: sig)
+        case .rsa(let algorithm, let bytes):  // CLACK PATCH (RSA)
+            return self.writeRSASignature(algorithm: algorithm, signatureBytes: bytes)
         }
     }
 
@@ -229,6 +241,8 @@ extension ByteBuffer {
                 return try buffer.readECDSAP384Signature()
             } else if bytesView.elementsEqual(NIOSSHSignature.ecdsaP521SignaturePrefix) {
                 return try buffer.readECDSAP521Signature()
+            } else if let algorithm = RSASignatureAlgorithm(name: bytesView) {  // CLACK PATCH (RSA)
+                return buffer.readRSASignature(algorithm: algorithm)
             } else {
                 // We don't know this signature type.
                 let signature =

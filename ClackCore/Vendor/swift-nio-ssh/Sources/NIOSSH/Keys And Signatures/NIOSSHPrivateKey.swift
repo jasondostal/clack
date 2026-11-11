@@ -13,6 +13,7 @@
 //===----------------------------------------------------------------------===//
 
 @preconcurrency import Crypto
+@preconcurrency import _CryptoExtras  // CLACK PATCH (RSA)
 import NIOCore
 
 #if canImport(FoundationEssentials)
@@ -73,6 +74,10 @@ public struct NIOSSHPrivateKey: Sendable {
         case .secureEnclaveP256:
             return ["ecdsa-sha2-nistp256"]
         #endif
+        // CLACK PATCH (RSA): as a server host key, rsa-sha2-512 only (sign(digest:) has
+        // no say in the algorithm).
+        case .rsa:
+            return [RSAKeys.hostKeyAlgorithms[0]]
         }
     }
 }
@@ -88,6 +93,8 @@ extension NIOSSHPrivateKey {
         #if canImport(Darwin)
         case secureEnclaveP256(SecureEnclave.P256.Signing.PrivateKey)
         #endif
+
+        case rsa(_RSA.Signing.PrivateKey)  // CLACK PATCH (RSA)
     }
 }
 
@@ -122,10 +129,16 @@ extension NIOSSHPrivateKey {
             }
             return NIOSSHSignature(backingSignature: .ecdsaP256(signature))
         #endif
+        // CLACK PATCH (RSA): the exchange hash, signed with rsa-sha2-512 (see hostKeyAlgorithms).
+        case .rsa(let key):
+            return try digest.withUnsafeBytes { ptr in
+                try RSAKeys.sign(ptr, with: key, algorithm: .sha512)
+            }
         }
     }
 
-    func sign(_ payload: UserAuthSignablePayload) throws -> NIOSSHSignature {
+    // CLACK PATCH (RSA): `rsaAlgorithm` is the algorithm the payload names (RSA keys only).
+    func sign(_ payload: UserAuthSignablePayload, rsaAlgorithm: RSASignatureAlgorithm? = nil) throws -> NIOSSHSignature {
         switch self.backingKey {
         case .ed25519(let key):
             let signature = try key.signature(for: payload.bytes.readableBytesView)
@@ -144,6 +157,9 @@ extension NIOSSHPrivateKey {
             let signature = try key.signature(for: payload.bytes.readableBytesView)
             return NIOSSHSignature(backingSignature: .ecdsaP256(signature))
         #endif
+        // CLACK PATCH (RSA)
+        case .rsa(let key):
+            return try RSAKeys.sign(payload.bytes.readableBytesView, with: key, algorithm: rsaAlgorithm ?? .sha512)
         }
     }
 }
@@ -164,6 +180,8 @@ extension NIOSSHPrivateKey {
         case .secureEnclaveP256(let privateKey):
             return NIOSSHPublicKey(backingKey: .ecdsaP256(privateKey.publicKey))
         #endif
+        case .rsa(let privateKey):  // CLACK PATCH (RSA)
+            return NIOSSHPublicKey(backingKey: .rsa(privateKey.publicKey))
         }
     }
 }

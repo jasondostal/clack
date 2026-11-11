@@ -349,6 +349,8 @@ extension NIOSSHCertifiedPublicKey {
 
     static let ed25519KeyPrefix = "ssh-ed25519-cert-v01@openssh.com".utf8
 
+    static let rsaKeyPrefix = "ssh-rsa-cert-v01@openssh.com".utf8  // CLACK PATCH (RSA)
+
     internal var keyPrefix: String.UTF8View {
         switch self.key.backingKey {
         case .ed25519:
@@ -359,6 +361,8 @@ extension NIOSSHCertifiedPublicKey {
             return Self.p384KeyPrefix
         case .ecdsaP521:
             return Self.p521KeyPrefix
+        case .rsa:  // CLACK PATCH (RSA): only ever written, RSA certificates are not parsed.
+            return Self.rsaKeyPrefix
         case .certified:
             preconditionFailure("base key cannot be certified")
         }

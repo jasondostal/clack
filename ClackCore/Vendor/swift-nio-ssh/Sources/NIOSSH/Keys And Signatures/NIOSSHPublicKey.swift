@@ -13,6 +13,7 @@
 //===----------------------------------------------------------------------===//
 
 @preconcurrency import Crypto
+@preconcurrency import _CryptoExtras  // CLACK PATCH (RSA)
 import Foundation
 import NIOCore
 import NIOFoundationCompat
@@ -94,12 +95,18 @@ extension NIOSSHPublicKey {
             return digest.withUnsafeBytes { digestPtr in
                 key.isValidSignature(sig, for: digestPtr)
             }
+        // CLACK PATCH (RSA)
+        case (.rsa(let key), .rsa(let algorithm, let sig)):
+            return digest.withUnsafeBytes { digestPtr in
+                RSAKeys.isValidSignature(sig, algorithm: algorithm, for: digestPtr, key: key)
+            }
         case (.certified(let key), _):
             return key.isValidSignature(signature, for: digest)
         case (.ed25519, _),
             (.ecdsaP256, _),
             (.ecdsaP384, _),
-            (.ecdsaP521, _):
+            (.ecdsaP521, _),
+            (.rsa, _):  // CLACK PATCH (RSA)
             return false
         }
     }
@@ -116,12 +123,16 @@ extension NIOSSHPublicKey {
             return key.isValidSignature(sig, for: bytes.readableBytesView)
         case (.ecdsaP521(let key), .ecdsaP521(let sig)):
             return key.isValidSignature(sig, for: bytes.readableBytesView)
+        // CLACK PATCH (RSA)
+        case (.rsa(let key), .rsa(let algorithm, let sig)):
+            return RSAKeys.isValidSignature(sig, algorithm: algorithm, for: bytes.readableBytesView, key: key)
         case (.certified(let key), _):
             return key.isValidSignature(signature, for: bytes)
         case (.ed25519, _),
             (.ecdsaP256, _),
             (.ecdsaP384, _),
-            (.ecdsaP521, _):
+            (.ecdsaP521, _),
+            (.rsa, _):  // CLACK PATCH (RSA)
             return false
         }
     }
@@ -138,12 +149,16 @@ extension NIOSSHPublicKey {
             return key.isValidSignature(sig, for: payload.bytes.readableBytesView)
         case (.ecdsaP521(let key), .ecdsaP521(let sig)):
             return key.isValidSignature(sig, for: payload.bytes.readableBytesView)
+        // CLACK PATCH (RSA)
+        case (.rsa(let key), .rsa(let algorithm, let sig)):
+            return RSAKeys.isValidSignature(sig, algorithm: algorithm, for: payload.bytes.readableBytesView, key: key)
         case (.certified(let key), _):
             return key.isValidSignature(signature, for: payload)
         case (.ed25519, _),
             (.ecdsaP256, _),
             (.ecdsaP384, _),
-            (.ecdsaP521, _):
+            (.ecdsaP521, _),
+            (.rsa, _):  // CLACK PATCH (RSA)
             return false
         }
     }
@@ -158,6 +173,7 @@ extension NIOSSHPublicKey {
         case ecdsaP384(P384.Signing.PublicKey)
         case ecdsaP521(P521.Signing.PublicKey)
         case certified(NIOSSHCertifiedPublicKey)  // This case recursively contains `NIOSSHPublicKey`.
+        case rsa(_RSA.Signing.PublicKey)  // CLACK PATCH (RSA)
     }
 
     /// The prefix of an Ed25519 public key.
@@ -184,9 +200,14 @@ extension NIOSSHPublicKey {
             return Self.ecdsaP521PublicKeyPrefix
         case .certified(let base):
             return base.keyPrefix
+        case .rsa:  // CLACK PATCH (RSA)
+            return Self.rsaPublicKeyPrefix
         }
     }
 
+    // CLACK PATCH (RSA) note: "ssh-rsa" is deliberately not listed here. These are the
+    // algorithm names accepted in user auth requests and PK_OK, where "ssh-rsa" means a
+    // SHA-1 signature, which is never accepted.
     internal static var knownAlgorithms: [String.UTF8View] {
         [
             Self.ed25519PublicKeyPrefix, Self.ecdsaP384PublicKeyPrefix, Self.ecdsaP256PublicKeyPrefix,
@@ -209,11 +230,14 @@ extension NIOSSHPublicKey.BackingKey: Equatable {
             return lhs.rawRepresentation == rhs.rawRepresentation
         case (.certified(let lhs), .certified(let rhs)):
             return lhs == rhs
+        case (.rsa(let lhs), .rsa(let rhs)):  // CLACK PATCH (RSA)
+            return RSAKeys.publicKeyBytesEqual(lhs, rhs)
         case (.ed25519, _),
             (.ecdsaP256, _),
             (.ecdsaP384, _),
             (.ecdsaP521, _),
-            (.certified, _):
+            (.certified, _),
+            (.rsa, _):  // CLACK PATCH (RSA)
             return false
         }
     }
@@ -237,6 +261,9 @@ extension NIOSSHPublicKey.BackingKey: Hashable {
         case .certified(let pkey):
             hasher.combine(5)
             hasher.combine(pkey)
+        case .rsa(let pkey):  // CLACK PATCH (RSA)
+            hasher.combine(6)
+            hasher.combine(pkey.pkcs1DERRepresentation)
         }
     }
 }
@@ -262,6 +289,9 @@ extension ByteBuffer {
             writtenBytes += self.writeECDSAP521PublicKey(baseKey: key)
         case .certified(let key):
             return self.writeCertifiedKey(key)
+        case .rsa(let key):  // CLACK PATCH (RSA)
+            writtenBytes += self.writeSSHString(NIOSSHPublicKey.rsaPublicKeyPrefix)
+            writtenBytes += self.writeRSAPublicKey(baseKey: key)
         }
 
         return writtenBytes
@@ -281,6 +311,8 @@ extension ByteBuffer {
             return self.writeECDSAP384PublicKey(baseKey: key)
         case .ecdsaP521(let key):
             return self.writeECDSAP521PublicKey(baseKey: key)
+        case .rsa(let key):  // CLACK PATCH (RSA)
+            return self.writeRSAPublicKey(baseKey: key)
         case .certified:
             preconditionFailure("Certified keys are the only callers of this method, and cannot contain themselves")
         }
@@ -310,6 +342,8 @@ extension ByteBuffer {
                 return try buffer.readECDSAP384PublicKey()
             } else if keyIdentifierBytes.elementsEqual(NIOSSHPublicKey.ecdsaP521PublicKeyPrefix) {
                 return try buffer.readECDSAP521PublicKey()
+            } else if keyIdentifierBytes.elementsEqual(NIOSSHPublicKey.rsaPublicKeyPrefix) {  // CLACK PATCH (RSA)
+                return try buffer.readRSAPublicKey()
             } else {
                 // We don't know this public key type. Maybe the certified keys do.
                 return try buffer.readCertifiedKeyWithoutKeyPrefix(keyIdentifierBytes).map(NIOSSHPublicKey.init)

@@ -278,6 +278,11 @@ struct SSHConnectionStateMachine {
                         self = .receivedNewKeys(state)
                         return result
 
+                    case .extInfo(let message):  // CLACK PATCH (RFC 8308): right after the server's NEWKEYS
+                        let result = try state.receiveExtInfo(message)
+                        self = .receivedNewKeys(state)
+                        return result
+
                     case .disconnect:
                         self = .receivedDisconnect(state.role)
                         return .disconnect
@@ -347,6 +352,23 @@ struct SSHConnectionStateMachine {
                         self = .userAuthentication(state)
                         return result
 
+                    // CLACK PATCH (RSA, keyboard-interactive)
+                    case .extInfo(let message):
+                        let result = try state.receiveExtInfo(message)
+                        self = .userAuthentication(state)
+                        return result
+
+                    case .userAuthInfoRequest(let message):
+                        let result = try state.receiveUserAuthInfoRequest(message)
+                        self = .userAuthentication(state)
+                        return result
+
+                    case .userAuthInfoResponse(let message):
+                        let result = try state.receiveUserAuthInfoResponse(message)
+                        self = .userAuthentication(state)
+                        return result
+                    // END CLACK PATCH
+
                     case .disconnect:
                         self = .receivedDisconnect(state.role)
                         return .disconnect
@@ -412,6 +434,9 @@ struct SSHConnectionStateMachine {
                         try state.receiveRequestFailure()
                         self = .active(state)
                         return .globalRequestResponse(.failure)
+                    case .extInfo:  // CLACK PATCH (RFC 8308 §2.4): a late EXT_INFO changes nothing now
+                        self = .active(state)
+                        return .noMessage
                     case .keyExchange(let message):
                         // Attempting to rekey.
                         var newState = ReceivedKexInitWhenActiveState(state, allocator: allocator, loop: loop)
@@ -974,6 +999,16 @@ struct SSHConnectionStateMachine {
             case .userAuthPKOK(let message):
                 try state.writeUserAuthPKOK(message, into: &buffer)
                 self.state = .userAuthentication(state)
+
+            // CLACK PATCH (RFC 4256)
+            case .userAuthInfoRequest(let message):
+                try state.writeUserAuthInfoRequest(message, into: &buffer)
+                self.state = .userAuthentication(state)
+
+            case .userAuthInfoResponse(let message):
+                try state.writeUserAuthInfoResponse(message, into: &buffer)
+                self.state = .userAuthentication(state)
+            // END CLACK PATCH
 
             case .disconnect:
                 try state.serializer.serialize(message: message, to: &buffer)

@@ -161,6 +161,21 @@ extension NIOSSHError {
     internal static func invalidCertificate(diagnostics: String) -> NIOSSHError {
         NIOSSHError(type: .invalidCertificate, diagnostics: diagnostics)
     }
+
+    // CLACK PATCH (RSA): errors for RSA keys and signatures.
+    @inline(never)
+    internal static func rsaKeyTooSmall(bits: Int) -> NIOSSHError {
+        NIOSSHError(type: .rsaKeyTooSmall, diagnostics: "\(bits) bits; at least 2048 are required")
+    }
+
+    @inline(never)
+    internal static func noCommonRSASignatureAlgorithm(serverAlgorithms: [Substring]) -> NIOSSHError {
+        NIOSSHError(
+            type: .noCommonRSASignatureAlgorithm,
+            diagnostics: "server-sig-algs: \(serverAlgorithms.joined(separator: ","))"
+        )
+    }
+    // END CLACK PATCH
 }
 
 // MARK: - NIOSSHError CustomStringConvertible conformance.
@@ -207,6 +222,10 @@ extension NIOSSHError {
             case invalidHostKeyForKeyExchange
             case invalidOpenSSHPublicKey
             case invalidCertificate
+            // CLACK PATCH (RSA)
+            case rsaKeyTooSmall
+            case noCommonRSASignatureAlgorithm
+            // END CLACK PATCH
         }
 
         private var base: Base
@@ -304,6 +323,15 @@ extension NIOSSHError {
 
         /// A certificate failed validation.
         public static let invalidCertificate: ErrorType = .init(.invalidCertificate)
+
+        // CLACK PATCH (RSA)
+        /// An RSA key shorter than 2048 bits was offered or presented.
+        public static let rsaKeyTooSmall: ErrorType = .init(.rsaKeyTooSmall)
+
+        /// The server's `server-sig-algs` (RFC 8308) lists neither rsa-sha2-512 nor rsa-sha2-256,
+        /// and SHA-1 `ssh-rsa` signatures are never made.
+        public static let noCommonRSASignatureAlgorithm: ErrorType = .init(.noCommonRSASignatureAlgorithm)
+        // END CLACK PATCH
     }
 }
 

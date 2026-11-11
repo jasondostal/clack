@@ -63,4 +63,22 @@ extension SendsUserAuthMessages {
         self.userAuthStateMachine.sendUserAuthPKOK(message)
         try self.serializer.serialize(message: .userAuthPKOK(message), to: &buffer)
     }
+
+    // CLACK PATCH (RFC 4256)
+    mutating func writeUserAuthInfoRequest(
+        _ message: SSHMessage.UserAuthInfoRequestMessage,
+        into buffer: inout ByteBuffer
+    ) throws {
+        self.userAuthStateMachine.sendUserAuthInfoRequest(message)
+        try self.serializer.serialize(message: .userAuthInfoRequest(message), to: &buffer)
+    }
+
+    mutating func writeUserAuthInfoResponse(
+        _ message: SSHMessage.UserAuthInfoResponseMessage,
+        into buffer: inout ByteBuffer
+    ) throws {
+        self.userAuthStateMachine.sendUserAuthInfoResponse(message)
+        try self.serializer.serialize(message: .userAuthInfoResponse(message), to: &buffer)
+    }
+    // END CLACK PATCH
 }

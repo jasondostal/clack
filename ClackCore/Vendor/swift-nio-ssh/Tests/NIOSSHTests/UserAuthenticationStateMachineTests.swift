@@ -259,6 +259,8 @@ final class UserAuthenticationStateMachineTests: XCTestCase {
                 XCTFail("Unexpected success")
             case .success(.disconnect):
                 XCTFail("Unexpected disconnect")
+            case .success(.infoRequest):  // CLACK PATCH (RFC 4256)
+                XCTFail("Unexpected info request")
             case .failure(let error):
                 XCTFail("Unexpected error: \(error)")
             }
@@ -289,6 +291,8 @@ final class UserAuthenticationStateMachineTests: XCTestCase {
                 XCTFail("Unexpected failure")
             case .success(.disconnect):
                 XCTFail("Unexpected disconnect")
+            case .success(.infoRequest):  // CLACK PATCH (RFC 4256)
+                XCTFail("Unexpected info request")
             case .failure(let error):
                 XCTFail("Unexpected error: \(error)")
             }
@@ -320,6 +324,8 @@ final class UserAuthenticationStateMachineTests: XCTestCase {
                 XCTFail("Unexpected failure")
             case .success(.disconnect):
                 XCTFail("Unexpected disconnect")
+            case .success(.infoRequest):  // CLACK PATCH (RFC 4256)
+                XCTFail("Unexpected info request")
             case .failure(let error):
                 XCTFail("Unexpected error: \(error)")
             }
@@ -345,6 +351,8 @@ final class UserAuthenticationStateMachineTests: XCTestCase {
             switch $0 {
             case .success(.disconnect(let d)):
                 result.value = d
+            case .success(.infoRequest):  // CLACK PATCH (RFC 4256)
+                XCTFail("Unexpected info request")
             case .success(.failure):
                 XCTFail("Unexpected plain failure")
             case .success(.publicKeyOK):

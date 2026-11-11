@@ -127,9 +127,17 @@ struct SSHKeyExchangeStateMachine {
         let encryptionAlgorithms = self.supportedEncryptionAlgorithms
         let macAlgorithms = self.supportedMacAlgorithms
 
+        // CLACK PATCH (RSA, RFC 8308): a client asks for EXT_INFO (and so server-sig-algs)
+        // with the "ext-info-c" pseudo-algorithm, in its first key exchange only.
+        var keyExchangeAlgorithms = Self.supportedKeyExchangeAlgorithms
+        if case .client = self.role, self.previousSessionIdentifier == nil {
+            keyExchangeAlgorithms.append("ext-info-c")
+        }
+        // END CLACK PATCH
+
         return .init(
             cookie: rng.randomCookie(allocator: self.allocator),
-            keyExchangeAlgorithms: Self.supportedKeyExchangeAlgorithms,
+            keyExchangeAlgorithms: keyExchangeAlgorithms,
             serverHostKeyAlgorithms: self.supportedHostKeyAlgorithms,
             encryptionAlgorithmsClientToServer: encryptionAlgorithms,
             encryptionAlgorithmsServerToClient: encryptionAlgorithms,
@@ -289,7 +297,15 @@ struct SSHKeyExchangeStateMachine {
         case .keyExchangeInitSent(exchange: var exchanger, let negotiated):
             switch self.role {
             case .client:
-                guard message.hostKey.keyPrefix.elementsEqual(negotiated.negotiatedHostKeyAlgorithm.utf8) else {
+                // CLACK PATCH (RSA): an "ssh-rsa" key goes with rsa-sha2-512/256, and the
+                // signature must use the negotiated one (RFC 8332 §3).
+                guard
+                    message.hostKey.keyPrefix.elementsEqual(negotiated.negotiatedHostKeyAlgorithm.utf8)
+                        || message.hostKey.isRSAKey(
+                            usableWith: negotiated.negotiatedHostKeyAlgorithm,
+                            signature: message.signature
+                        )
+                else {
                     throw NIOSSHError.invalidHostKeyForKeyExchange(
                         expected: negotiated.negotiatedHostKeyAlgorithm,
                         got: message.hostKey.keyPrefix
@@ -603,6 +619,8 @@ extension SSHKeyExchangeStateMachine {
     /// All known host key algorithms.
     static let supportedServerHostKeyAlgorithms: [Substring] = [
         "ssh-ed25519", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp521",
+        // CLACK PATCH (RSA): last, so RSA is only used when the server has nothing else.
+        "rsa-sha2-512", "rsa-sha2-256",
     ]
 }
 

@@ -21,3 +21,14 @@ App icon (AppIcon, and the alternate AppIcon-Esc)
            "esc" legend of the alternate is set in the bundled JetBrains Mono NL Bold
            (SIL OFL 1.1 allows using the font to produce images).
   Licence: CC0 1.0 (public domain dedication), the project's own work.
+
+swift-nio-ssh 0.15.1 (vendored, patched)
+  Files:   ClackCore/Vendor/swift-nio-ssh/ (the NIOSSH library and its tests)
+  Source:  https://github.com/apple/swift-nio-ssh, tag 0.15.1
+           (commit d1985926494b624e751b379009dc83f3395fd88a)
+  Licence: Apache License 2.0, Copyright Apple Inc. and the SwiftNIO project authors.
+           Full text: ClackCore/Vendor/swift-nio-ssh/LICENSE.txt.
+  Changes: Clack adds RSA keys and signatures (rsa-sha2-256/512), server-sig-algs
+           (RFC 8308) and keyboard-interactive authentication (RFC 4256); every changed
+           region is marked CLACK PATCH and listed in
+           ClackCore/Vendor/swift-nio-ssh/PATCHES.md.

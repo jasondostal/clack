@@ -32,7 +32,15 @@ import NIOCore
 internal struct UserAuthSignablePayload {
     private(set) var bytes: ByteBuffer
 
-    init(sessionIdentifier: ByteBuffer, userName: String, serviceName: String, publicKey: NIOSSHPublicKey) {
+    // CLACK PATCH (RSA): `rsaAlgorithm` replaces the key's own name ("ssh-rsa") as the
+    // public key algorithm name for an RSA key (RFC 8332 §3.2).
+    init(
+        sessionIdentifier: ByteBuffer,
+        userName: String,
+        serviceName: String,
+        publicKey: NIOSSHPublicKey,
+        rsaAlgorithm: RSASignatureAlgorithm? = nil
+    ) {
         // We use the session identifier as the base buffer and just append to it. We ask for 1kB because it's likely
         // enough for this data.
         var sessionIdentifier = sessionIdentifier
@@ -45,7 +53,11 @@ internal struct UserAuthSignablePayload {
         newBuffer.writeSSHString(serviceName.utf8)
         newBuffer.writeSSHString("publickey".utf8)
         newBuffer.writeSSHBoolean(true)
-        newBuffer.writeSSHString(publicKey.keyPrefix)
+        if let rsaAlgorithm {  // CLACK PATCH (RSA)
+            newBuffer.writeSSHString(rsaAlgorithm.name.utf8)
+        } else {
+            newBuffer.writeSSHString(publicKey.keyPrefix)
+        }
         newBuffer.writeCompositeSSHString { buffer in
             buffer.writeSSHHostKey(publicKey)
         }

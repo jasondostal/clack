@@ -33,6 +33,10 @@ public struct NIOSSHAvailableUserAuthenticationMethods: OptionSet, Sendable {
     /// Host-based authentication is acceptable.
     public static let hostBased: NIOSSHAvailableUserAuthenticationMethods = .init(rawValue: 1 << 2)
 
+    // CLACK PATCH (RFC 4256). Not part of `.all`, which keeps its upstream meaning.
+    /// Keyboard-interactive authentication is acceptable.
+    public static let keyboardInteractive: NIOSSHAvailableUserAuthenticationMethods = .init(rawValue: 1 << 3)
+
     /// A short-hand for all supported authentication types.
     public static let all: NIOSSHAvailableUserAuthenticationMethods = [.publicKey, .password, .hostBased]
 }
@@ -49,6 +53,8 @@ extension NIOSSHAvailableUserAuthenticationMethods {
                 self.insert(.password)
             case "hostbased":
                 self.insert(.hostBased)
+            case "keyboard-interactive":  // CLACK PATCH (RFC 4256)
+                self.insert(.keyboardInteractive)
             default:
                 // This is an unknown method, which we ignore.
                 break
@@ -73,6 +79,9 @@ extension NIOSSHAvailableUserAuthenticationMethods {
         }
         if self.contains(.hostBased) {
             methods.append("hostbased")
+        }
+        if self.contains(.keyboardInteractive) {  // CLACK PATCH (RFC 4256)
+            methods.append("keyboard-interactive")
         }
 
         return methods
@@ -112,6 +121,16 @@ extension NIOSSHUserAuthenticationRequest {
 
         /// The client believes it does not need authentication.
         case none
+
+        // CLACK PATCH (RFC 4256): see KeyboardInteractive+Clack.swift.
+        /// The client would like to perform keyboard-interactive authentication. Answer with
+        /// ``NIOSSHUserAuthenticationOutcome/keyboardInteractive(_:)`` to send it questions.
+        case keyboardInteractive(KeyboardInteractive)
+
+        /// The client's answers to the questions of the last
+        /// ``NIOSSHUserAuthenticationOutcome/keyboardInteractive(_:)`` outcome, in order.
+        case keyboardInteractiveResponse(KeyboardInteractiveResponse)
+        // END CLACK PATCH
     }
 }
 
@@ -187,6 +206,12 @@ extension NIOSSHUserAuthenticationOffer {
 
         /// The client believes it does not need authentication.
         case none
+
+        // CLACK PATCH (RFC 4256): see KeyboardInteractive+Clack.swift. The questions the
+        // server sends go to the delegate, which must be a
+        // ``NIOSSHClientInteractiveUserAuthenticationDelegate``.
+        /// The client would like to perform keyboard-interactive authentication.
+        case keyboardInteractive(KeyboardInteractive)
     }
 }
 
@@ -235,23 +260,40 @@ extension NIOSSHUserAuthenticationOffer.Offer {
 }
 
 extension SSHMessage.UserAuthRequestMessage {
-    init(request: NIOSSHUserAuthenticationOffer, sessionID: ByteBuffer) throws {
+    // CLACK PATCH (RSA): `serverSignatureAlgorithms` is the server's `server-sig-algs` (RFC 8308),
+    // nil if it sent none; it picks the signature algorithm for an RSA key.
+    init(
+        request: NIOSSHUserAuthenticationOffer,
+        sessionID: ByteBuffer,
+        serverSignatureAlgorithms: [Substring]? = nil
+    ) throws {
         // We only ever ask for the ssh-connection service.
         self.username = request.username
         self.service = "ssh-connection"
 
         switch request.offer {
         case .privateKey(let privateKeyRequest):
+            // CLACK PATCH (RSA): RSA keys sign with rsa-sha2-512/256, named in the payload.
+            var rsaAlgorithm: RSASignatureAlgorithm? = nil
+            if case .rsa = privateKeyRequest.privateKey.backingKey {
+                rsaAlgorithm = try RSASignatureAlgorithm.forUserAuthentication(
+                    serverSignatureAlgorithms: serverSignatureAlgorithms
+                )
+            }
             let dataToSign = UserAuthSignablePayload(
                 sessionIdentifier: sessionID,
                 userName: self.username,
                 serviceName: self.service,
-                publicKey: privateKeyRequest.publicKey
+                publicKey: privateKeyRequest.publicKey,
+                rsaAlgorithm: rsaAlgorithm
             )
-            let signature = try privateKeyRequest.privateKey.sign(dataToSign)
+            let signature = try privateKeyRequest.privateKey.sign(dataToSign, rsaAlgorithm: rsaAlgorithm)
+            // END CLACK PATCH
             self.method = .publicKey(.known(key: privateKeyRequest.publicKey, signature: signature))
         case .password(let passwordRequest):
             self.method = .password(passwordRequest.password)
+        case .keyboardInteractive(let keyboardInteractive):  // CLACK PATCH (RFC 4256 §3.1)
+            self.method = .keyboardInteractive(language: "", submethods: keyboardInteractive.submethods)
         case .hostBased:
             fatalError("Unsupported")
         case .none:
@@ -272,6 +314,12 @@ public enum NIOSSHUserAuthenticationOutcome: Sendable {
 
     /// The authentication attempt failed.
     case failure
+
+    // CLACK PATCH (RFC 4256)
+    /// Ask the client these questions (SSH_MSG_USERAUTH_INFO_REQUEST). Valid only as the
+    /// answer to a `.keyboardInteractive` or `.keyboardInteractiveResponse` request; the
+    /// answers arrive as a `.keyboardInteractiveResponse` request.
+    case keyboardInteractive(NIOSSHKeyboardInteractiveChallenge)
 }
 
 enum NIOSSHUserAuthenticationResponseMessage {
@@ -279,6 +327,7 @@ enum NIOSSHUserAuthenticationResponseMessage {
     case failure(SSHMessage.UserAuthFailureMessage)
     case publicKeyOK(SSHMessage.UserAuthPKOKMessage)
     case disconnect(SSHMessage.DisconnectMessage)
+    case infoRequest(SSHMessage.UserAuthInfoRequestMessage)  // CLACK PATCH (RFC 4256)
 }
 
 extension NIOSSHUserAuthenticationResponseMessage {
@@ -295,6 +344,8 @@ extension NIOSSHUserAuthenticationResponseMessage {
                 partialSuccess: false
             )
             self = .failure(message)
+        case .keyboardInteractive(let challenge):  // CLACK PATCH (RFC 4256)
+            self = .infoRequest(SSHMessage.UserAuthInfoRequestMessage(challenge))
         }
     }
 }

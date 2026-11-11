@@ -52,6 +52,11 @@ enum SSHMessage: Equatable {
     case channelRequest(ChannelRequestMessage)
     case channelSuccess(ChannelSuccessMessage)
     case channelFailure(ChannelFailureMessage)
+    // CLACK PATCH (RSA, keyboard-interactive): see SSHMessages+Clack.swift.
+    case extInfo(ExtInfoMessage)
+    case userAuthInfoRequest(UserAuthInfoRequestMessage)
+    case userAuthInfoResponse(UserAuthInfoResponseMessage)
+    // END CLACK PATCH
 }
 
 extension SSHMessage {
@@ -146,6 +151,7 @@ extension SSHMessage {
             case none
             case publicKey(PublicKeyAuthType)
             case password(String)
+            case keyboardInteractive(language: String, submethods: String)  // CLACK PATCH (RFC 4256)
         }
 
         enum PublicKeyAuthType: Equatable {
@@ -437,10 +443,36 @@ extension ByteBuffer {
                 }
                 return .userAuthBanner(message)
             case SSHMessage.UserAuthPKOKMessage.id:
+                // CLACK PATCH (keyboard-interactive): 60 is also SSH_MSG_USERAUTH_INFO_REQUEST
+                // (RFC 4256). See `kindOfMessage60()`.
+                switch self.kindOfMessage60() {
+                case .incomplete:
+                    return nil
+                case .publicKeyOK:
+                    break
+                case .infoRequest:
+                    guard let message = self.readUserAuthInfoRequestMessage() else {
+                        return nil
+                    }
+                    return .userAuthInfoRequest(message)
+                }
+                // END CLACK PATCH
                 guard let message = try self.readUserAuthPKOKMessage() else {
                     return nil
                 }
                 return .userAuthPKOK(message)
+            // CLACK PATCH (RSA, keyboard-interactive)
+            case SSHMessage.ExtInfoMessage.id:
+                guard let message = self.readExtInfoMessage() else {
+                    return nil
+                }
+                return .extInfo(message)
+            case SSHMessage.UserAuthInfoResponseMessage.id:
+                guard let message = self.readUserAuthInfoResponseMessage() else {
+                    return nil
+                }
+                return .userAuthInfoResponse(message)
+            // END CLACK PATCH
             case SSHMessage.GlobalRequestMessage.id:
                 guard let message = try self.readGlobalRequestMessage() else {
                     return nil
@@ -678,6 +710,14 @@ extension ByteBuffer {
                 }
 
                 method = .password(password)
+            case "keyboard-interactive":  // CLACK PATCH (RFC 4256 §3.1)
+                guard
+                    let language = self.readSSHStringAsString(),
+                    let submethods = self.readSSHStringAsString()
+                else {
+                    return nil
+                }
+                method = .keyboardInteractive(language: language, submethods: submethods)
             case "publickey":
                 guard
                     let expectSignature = self.readSSHBoolean(),
@@ -1267,6 +1307,17 @@ extension ByteBuffer {
         case .channelFailure(let message):
             writtenBytes += self.writeInteger(SSHMessage.ChannelFailureMessage.id)
             writtenBytes += self.writeChannelFailureMessage(message)
+        // CLACK PATCH (RSA, keyboard-interactive)
+        case .extInfo(let message):
+            writtenBytes += self.writeInteger(SSHMessage.ExtInfoMessage.id)
+            writtenBytes += self.writeExtInfoMessage(message)
+        case .userAuthInfoRequest(let message):
+            writtenBytes += self.writeInteger(SSHMessage.UserAuthInfoRequestMessage.id)
+            writtenBytes += self.writeUserAuthInfoRequestMessage(message)
+        case .userAuthInfoResponse(let message):
+            writtenBytes += self.writeInteger(SSHMessage.UserAuthInfoResponseMessage.id)
+            writtenBytes += self.writeUserAuthInfoResponseMessage(message)
+        // END CLACK PATCH
         }
         return writtenBytes
     }
@@ -1370,10 +1421,21 @@ extension ByteBuffer {
             writtenBytes += self.writeSSHString("password".utf8)
             writtenBytes += self.writeSSHBoolean(false)
             writtenBytes += self.writeSSHString(password.utf8)
+        case .keyboardInteractive(let language, let submethods):  // CLACK PATCH (RFC 4256 §3.1)
+            writtenBytes += self.writeSSHString("keyboard-interactive".utf8)
+            writtenBytes += self.writeSSHString(language.utf8)
+            writtenBytes += self.writeSSHString(submethods.utf8)
         case .publicKey(.known(key: let key, signature: let signature)):
             writtenBytes += self.writeSSHString("publickey".utf8)
             writtenBytes += self.writeSSHBoolean(signature != nil)
-            writtenBytes += self.writeSSHString(key.keyPrefix)
+            // CLACK PATCH (RSA): an RSA key's algorithm is its signature's (rsa-sha2-*),
+            // not its key format ("ssh-rsa", which would mean SHA-1). RFC 8332 §3.2.
+            if let rsaAlgorithm = signature?.rsaAlgorithm {
+                writtenBytes += self.writeSSHString(rsaAlgorithm.name.utf8)
+            } else {
+                writtenBytes += self.writeSSHString(key.keyPrefix)
+            }
+            // END CLACK PATCH
             writtenBytes += self.writeCompositeSSHString { buffer in
                 buffer.writeSSHHostKey(key)
             }

@@ -24,6 +24,13 @@ struct UserAuthenticationStateMachine {
     /// disconnecting. Taken from `SSHServerConfiguration`; `.max` for clients, which never enforce it.
     private let maxAuthAttempts: Int
 
+    // CLACK PATCH (RSA, keyboard-interactive)
+    /// Client: the server's `server-sig-algs` (RFC 8308), once its EXT_INFO arrived.
+    private var serverSignatureAlgorithms: [Substring]?
+    /// Server: the user of the keyboard-interactive exchange in progress.
+    private var keyboardInteractiveUsername: String?
+    // END CLACK PATCH
+
     init(role: SSHConnectionRole, loop: EventLoop, sessionID: ByteBuffer) {
         self.state = .idle
         self.delegate = UserAuthDelegate(role: role)
@@ -123,7 +130,7 @@ extension UserAuthenticationStateMachine {
 
             // Cool, we can begin the auth dance.
             self.state = .awaitingNextRequest(attempts: 0)
-            return self.requestNextAuthRequest(methods: .all, delegate: delegate)
+            return self.requestNextAuthRequest(methods: .all, partialSuccess: false, delegate: delegate)
         case (.client, .authenticationSucceeded):
             // We should ignore all further auth messages in this state.
             return nil
@@ -168,6 +175,7 @@ extension UserAuthenticationStateMachine {
                 return self.loop.makeSucceededFuture(.disconnect(Self.tooManyTriesDisconnect))
             }
             self.state = .awaitingResponses(attempts: attempts + 1, pending: 1)
+            self.noteKeyboardInteractiveRequest(message)  // CLACK PATCH
             return self.nextAuthResponse(request: message, delegate: delegate)
 
         case (.server(let delegate), .awaitingResponses(let attempts, let pending)):
@@ -176,6 +184,7 @@ extension UserAuthenticationStateMachine {
                 return self.loop.makeSucceededFuture(.disconnect(Self.tooManyTriesDisconnect))
             }
             self.state = .awaitingResponses(attempts: attempts + 1, pending: pending + 1)
+            self.noteKeyboardInteractiveRequest(message)  // CLACK PATCH
             return self.nextAuthResponse(request: message, delegate: delegate)
 
         case (.server, .idle), (.server, .awaitingServiceAcceptance):
@@ -241,7 +250,11 @@ extension UserAuthenticationStateMachine {
             // Ok, the server didn't like that much. Let's try another one.
             self.state = .awaitingNextRequest(attempts: attempts)
             precondition(responseCount == 1, "We don't support parallel authentication attempts yet!")
-            return self.requestNextAuthRequest(methods: .init(message), delegate: delegate)
+            return self.requestNextAuthRequest(
+                methods: .init(message),
+                partialSuccess: message.partialSuccess,  // CLACK PATCH
+                delegate: delegate
+            )
         case (.client, .authenticationSucceeded):
             // We should ignore all further auth messages in this state.
             return nil
@@ -465,14 +478,32 @@ extension UserAuthenticationStateMachine {
 extension UserAuthenticationStateMachine {
     fileprivate func requestNextAuthRequest(
         methods: NIOSSHAvailableUserAuthenticationMethods,
+        partialSuccess: Bool,  // CLACK PATCH
         delegate: NIOSSHClientUserAuthenticationDelegate
     ) -> EventLoopFuture<SSHMessage.UserAuthRequestMessage?> {
         let promise = self.loop.makePromise(of: NIOSSHUserAuthenticationOffer?.self)
-        delegate.nextAuthenticationType(availableMethods: methods, nextChallengePromise: promise)
+        // CLACK PATCH (keyboard-interactive): tell a delegate that can use it about partial success.
+        if let interactive = delegate as? NIOSSHClientInteractiveUserAuthenticationDelegate {
+            interactive.nextAuthenticationType(
+                availableMethods: methods,
+                partialSuccess: partialSuccess,
+                nextChallengePromise: promise
+            )
+        } else {
+            delegate.nextAuthenticationType(availableMethods: methods, nextChallengePromise: promise)
+        }
+        // END CLACK PATCH
 
         // The explicit capture list is here to force a copy of the buffer, rather than capturing self.
-        return promise.futureResult.flatMapThrowing { [sessionID = self.sessionID] request in
-            try request.map { try SSHMessage.UserAuthRequestMessage(request: $0, sessionID: sessionID) }
+        return promise.futureResult.flatMapThrowing {
+            [sessionID = self.sessionID, serverSignatureAlgorithms = self.serverSignatureAlgorithms] request in
+            try request.map {
+                try SSHMessage.UserAuthRequestMessage(
+                    request: $0,
+                    sessionID: sessionID,
+                    serverSignatureAlgorithms: serverSignatureAlgorithms  // CLACK PATCH (RSA)
+                )
+            }
         }
     }
 }
@@ -553,6 +584,132 @@ extension UserAuthenticationStateMachine {
             return promise.futureResult.map { outcome in
                 .init(outcome, supportedMethods: supportedMethods)
             }
+
+        case .keyboardInteractive(language: _, let submethods):  // CLACK PATCH (RFC 4256)
+            let request = NIOSSHUserAuthenticationRequest(
+                username: request.username,
+                serviceName: request.service,
+                request: .keyboardInteractive(.init(submethods: submethods))
+            )
+            return self.serverOutcome(request, delegate: delegate)
+        }
+    }
+}
+
+// MARK: CLACK PATCH (RSA, keyboard-interactive)
+
+extension UserAuthenticationStateMachine {
+    /// SSH_MSG_EXT_INFO from the server (RFC 8308). Only `server-sig-algs` is used.
+    mutating func receiveExtInfo(_ message: SSHMessage.ExtInfoMessage) throws {
+        switch self.delegate {
+        case .client:
+            if let algorithms = message.serverSignatureAlgorithms {
+                self.serverSignatureAlgorithms = algorithms
+            }
+        case .server:
+            throw NIOSSHError.protocolViolation(protocolName: Self.protocolName, violation: "client sent EXT_INFO")
+        }
+    }
+
+    /// Client: the server asks keyboard-interactive questions (RFC 4256 §3.2).
+    mutating func receiveUserAuthInfoRequest(
+        _ message: SSHMessage.UserAuthInfoRequestMessage
+    ) throws -> EventLoopFuture<SSHMessage.UserAuthInfoResponseMessage>? {
+        switch (self.delegate, self.state) {
+        case (.client(let delegate), .awaitingResponses):
+            guard let interactive = delegate as? NIOSSHClientInteractiveUserAuthenticationDelegate else {
+                throw NIOSSHError.protocolViolation(
+                    protocolName: Self.protocolName,
+                    violation: "keyboard-interactive info request, but the delegate cannot answer one"
+                )
+            }
+            let promise = self.loop.makePromise(of: [String].self)
+            interactive.answerKeyboardInteractiveChallenge(.init(message), responsePromise: promise)
+            let expected = message.prompts.count
+            return promise.futureResult.flatMapThrowing { responses in
+                guard responses.count == expected else {
+                    throw NIOSSHError.protocolViolation(
+                        protocolName: Self.protocolName,
+                        violation: "\(responses.count) answers to \(expected) keyboard-interactive prompts"
+                    )
+                }
+                return SSHMessage.UserAuthInfoResponseMessage(responses: responses)
+            }
+        case (.client, .authenticationSucceeded):
+            return nil
+        case (.client, _):
+            throw NIOSSHError.protocolViolation(protocolName: Self.protocolName, violation: "unsolicited info request")
+        case (.server, _):
+            throw NIOSSHError.protocolViolation(protocolName: Self.protocolName, violation: "client sent info request")
+        }
+    }
+
+    /// Server: the client's answers to the last info request (RFC 4256 §3.4).
+    mutating func receiveUserAuthInfoResponse(
+        _ message: SSHMessage.UserAuthInfoResponseMessage
+    ) throws -> EventLoopFuture<NIOSSHUserAuthenticationResponseMessage>? {
+        switch (self.delegate, self.state) {
+        case (.server(let delegate), .awaitingNextRequest(let attempts)):
+            guard let username = self.keyboardInteractiveUsername else {
+                throw NIOSSHError.protocolViolation(protocolName: Self.protocolName, violation: "unsolicited info response")
+            }
+            self.state = .awaitingResponses(attempts: attempts, pending: 1)
+            let request = NIOSSHUserAuthenticationRequest(
+                username: username,
+                serviceName: Self.nextServiceName,
+                request: .keyboardInteractiveResponse(.init(responses: message.responses))
+            )
+            return self.serverOutcome(request, delegate: delegate)
+        case (.server, .authenticationSucceeded), (.server, .authenticationFailed):
+            return nil
+        case (.server, _):
+            throw NIOSSHError.protocolViolation(protocolName: Self.protocolName, violation: "unexpected info response")
+        case (.client, _):
+            throw NIOSSHError.protocolViolation(protocolName: Self.protocolName, violation: "server sent info response")
+        }
+    }
+
+    /// Client: an info response is part of the request in flight, so nothing changes.
+    mutating func sendUserAuthInfoResponse(_: SSHMessage.UserAuthInfoResponseMessage) {
+        switch (self.delegate, self.state) {
+        case (.client, .awaitingResponses):
+            break
+        default:
+            preconditionFailure("Sent an info response in \(self.state)")
+        }
+    }
+
+    /// Server: like PK_OK, an info request answers the request in flight.
+    mutating func sendUserAuthInfoRequest(_: SSHMessage.UserAuthInfoRequestMessage) {
+        switch (self.delegate, self.state) {
+        case (.server, .awaitingResponses(let attempts, let responseCount)):
+            if responseCount > 1 {
+                self.state = .awaitingResponses(attempts: attempts, pending: responseCount - 1)
+            } else {
+                self.state = .awaitingNextRequest(attempts: attempts)
+            }
+        default:
+            preconditionFailure("Sent an info request in \(self.state)")
+        }
+    }
+
+    fileprivate mutating func noteKeyboardInteractiveRequest(_ message: SSHMessage.UserAuthRequestMessage) {
+        if case .keyboardInteractive = message.method {
+            self.keyboardInteractiveUsername = message.username
+        } else {
+            self.keyboardInteractiveUsername = nil
+        }
+    }
+
+    fileprivate func serverOutcome(
+        _ request: NIOSSHUserAuthenticationRequest,
+        delegate: NIOSSHServerUserAuthenticationDelegate
+    ) -> EventLoopFuture<NIOSSHUserAuthenticationResponseMessage> {
+        let promise = self.loop.makePromise(of: NIOSSHUserAuthenticationOutcome.self)
+        delegate.requestReceived(request: request, responsePromise: promise)
+        let supportedMethods = delegate.supportedAuthenticationMethods
+        return promise.futureResult.map { outcome in
+            .init(outcome, supportedMethods: supportedMethods)
         }
     }
 }
