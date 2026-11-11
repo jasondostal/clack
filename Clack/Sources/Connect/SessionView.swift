@@ -91,20 +91,23 @@ enum SessionAttention: Equatable, Comparable {
     case signIn
     /// A host key waits to be trusted (or refused).
     case hostKey
+    /// A program on the server asks to sign with a forwarded key (the Allow card).
+    case agentSign
 
     private var rank: Int {
         switch self {
         case .bell: return 0
         case .ended: return 1
-        case .signIn: return 2
-        case .hostKey: return 3
+        case .agentSign: return 2
+        case .signIn: return 3
+        case .hostKey: return 4
         }
     }
 
     static func < (a: SessionAttention, b: SessionAttention) -> Bool { a.rank < b.rank }
 
     /// True when the session can't go on until the user answers it.
-    var isQuestion: Bool { self == .signIn || self == .hostKey }
+    var isQuestion: Bool { self == .signIn || self == .hostKey || self == .agentSign }
 
     /// "Needs you: host key", for the switcher and the hosts screen.
     var label: String {
@@ -113,6 +116,7 @@ enum SessionAttention: Equatable, Comparable {
         case .ended: return "Ended while away"
         case .signIn: return "Needs you: sign in"
         case .hostKey: return "Needs you: host key"
+        case .agentSign: return "Needs you: key use"
         }
     }
 }
@@ -128,6 +132,8 @@ final class SessionController: ObservableObject, Identifiable {
     let session: TerminalSession
     let hostKeyPrompter: HostKeyPrompter
     let credentialPrompter: CredentialPrompter
+    /// Agent forwarding for this session: its Allow card, indicator and use log.
+    let agent = AgentSession()
     let progress: ConnectProgress
     /// Looks after mosh sessions across suspension (SSH and the demo aren't attached).
     let resume: ResumeCoordinator
@@ -177,6 +183,7 @@ final class SessionController: ObservableObject, Identifiable {
                 askSecret: { await credentialPrompter.ask($0) })
             connector.autoTrustNewKeys = LaunchOptions.autoTrustNew
             connector.onStep = { progress.reached($0) }
+            connector.agent = agent
             self.connector = connector
             factory = { size in try await connector.connect(host, size: size) }
         default:
@@ -199,6 +206,9 @@ final class SessionController: ObservableObject, Identifiable {
             resume.attach(session, context: ResumeContext(host: login.host, isSavedHost: login.isSaved, title: title))
         }
         observe()
+        #if DEBUG
+        AgentLaunchOptions.applyDemo(to: agent, target: target)
+        #endif
     }
 
     var title: String { session.title }
@@ -208,6 +218,7 @@ final class SessionController: ObservableObject, Identifiable {
     /// The manager put it on screen, or took it off.
     func setOnScreen(_ onScreen: Bool) {
         isOnScreen = onScreen
+        agent.setOnScreen(onScreen)
         if onScreen {
             lastShown = Date()
             if attention != nil { attention = nil }
@@ -226,9 +237,14 @@ final class SessionController: ObservableObject, Identifiable {
             guard let self, !self.isOnScreen else { return }
             if request != nil { self.raise(.signIn) } else { self.questionAnswered(.signIn) }
         }.store(in: &observers)
+        agent.$prompt.sink { [weak self] prompt in
+            guard let self, !self.isOnScreen else { return }
+            if prompt != nil { self.raise(.agentSign) } else { self.questionAnswered(.agentSign) }
+        }.store(in: &observers)
         session.$state.sink { [weak self] state in
             guard let self else { return }
             if case .ended = state {
+                self.agent.connectionEnded()
                 if !self.isOnScreen { self.raise(.ended) }
             } else if state == .connecting || state == .running {
                 if self.closedInBackground != nil { self.closedInBackground = nil }
@@ -243,6 +259,7 @@ final class SessionController: ObservableObject, Identifiable {
     /// A question already up when it went off screen.
     private func noteQuestions() {
         if hostKeyPrompter.request != nil { raise(.hostKey) } else if credentialPrompter.request != nil { raise(.signIn) }
+        else if agent.prompt != nil { raise(.agentSign) }
     }
 
     private func raise(_ what: SessionAttention) {
@@ -593,6 +610,7 @@ private struct SessionContent: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + after) { filesPanel = nil }
             }
             #endif
+            .overlay { AgentSessionOverlay(agent: controller.agent) }
             .overlay {
                 if let request = hostKeyPrompter.request {
                     HostKeyPromptView(request: request) { hostKeyPrompter.answer($0) }

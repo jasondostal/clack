@@ -73,6 +73,13 @@ public struct SSHAgentSignRequest: Sendable {
     /// When `data` is an SSH user-auth request (what `ssh` and `git` over SSH ask an agent
     /// to sign), the user name it signs in as; nil for anything else.
     public let userAuthUser: String?
+
+    public init(identity: SSHAgentIdentity, data: Data, flags: UInt32 = 0, userAuthUser: String? = nil) {
+        self.identity = identity
+        self.data = data
+        self.flags = flags
+        self.userAuthUser = userAuthUser
+    }
 }
 
 /// Why a signature was not made.

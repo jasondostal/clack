@@ -27,10 +27,12 @@ struct CarrierConnectors: Sendable {
     // (HostConnector.route): their SSH options name none.
     static let live = CarrierConnectors(
         ssh: { host, credential, size, known, validate in
-            // The host's port forwards run on this session's connection while it is up.
+            // The host's port forwards run on this session's connection while it is up,
+            // and its agent forwarding, when HostConnector.connect set one for this host.
             let transport = try await SSHTransport.connect(host: host, credential: credential, size: size,
                                                            knownHostKey: known, validateHostKey: validate,
-                                                           options: SessionLocale.sshOptions(), forwards: host.forwards)
+                                                           options: SessionLocale.sshOptions(), forwards: host.forwards,
+                                                           agent: AgentForwardingContext.current)
             if let forwarder = transport.forwarder {
                 await ForwardsRegistry.shared.register(forwarder, host: host)
             }
@@ -56,11 +58,14 @@ protocol CredentialSource: Sendable {
     /// A device-bound (Secure Enclave) key ready to sign; nil when `id` isn't one. May
     /// ask for Face ID / Touch ID / the passcode first (`reason` is shown).
     func deviceSigningKey(id: UUID, reason: String) async throws -> (any SigningKey)?
+    /// A device-bound key's name and public key, without loading it; nil when `id` isn't one.
+    func deviceKeyInfo(id: UUID) async throws -> DeviceKeyInfo?
 }
 
 extension CredentialSource {
     /// Sources without device-bound keys (test fakes).
     func deviceSigningKey(id: UUID, reason: String) async throws -> (any SigningKey)? { nil }
+    func deviceKeyInfo(id: UUID) async throws -> DeviceKeyInfo? { nil }
 }
 
 struct StoredKeyMaterial: Sendable, Equatable {
@@ -122,6 +127,9 @@ final class HostConnector {
     var openJump: JumpOpen = HostConnector.liveJump
     /// Told as the attempt moves on (for the connecting card).
     var onStep: (@MainActor @Sendable (ConnectStep) -> Void)?
+    /// The session's forwarded agent (its questions and uses). nil: never forward one
+    /// (Files, the demo, quick tests); otherwise only for an SSH host that turned it on.
+    var agent: AgentSession?
 
     /// A secret the user typed that worked, kept in memory so Reconnect doesn't ask
     /// again. Dropped with the session. Readable so a second connection to the same
@@ -162,9 +170,22 @@ final class HostConnector {
         let connect = carriers.connect(for: host.carrier)
         return try await route(to: host) { route in
             try await signIn(host, route: route) { credential, known, validate in
-                try await connect(host, credential, size, known, validate)
+                // Agent forwarding is set for this connect only: the host's own session,
+                // after its jump hosts are signed in to (they never get it).
+                let forwarding = await agentForwarding(for: host, credential: credential)
+                return try await AgentForwardingContext.$current.withValue(forwarding) {
+                    try await connect(host, credential, size, known, validate)
+                }
             }
         }
+    }
+
+    /// The forwarding for a connection to `host` with `credential`: nil unless the host is
+    /// SSH, turned it on, and this connector has a session agent.
+    func agentForwarding(for host: HostProfile, credential: Credential) async -> SSHAgentForwarding? {
+        guard host.carrier == .ssh, host.agentForwarding.isEnabled, let agent else { return nil }
+        let keys = await AgentKeys.offered(for: host, signInCredential: credential, credentials: credentials)
+        return agent.forwarding(hostName: host.displayName, keys: keys, confirmation: host.agentForwarding.confirmation)
     }
 
     /// Signs in to `host`'s jump hosts (none for a direct host), then runs `body` with

@@ -32,6 +32,8 @@ struct OpenSessionSummary: Identifiable, Equatable {
     let attention: SessionAttention?
     let isOnScreen: Bool
     let isLive: Bool
+    /// The session forwards an agent right now (the menu's key glyph).
+    var forwardsAgent = false
 }
 
 @MainActor
@@ -197,7 +199,8 @@ final class SessionManager: ObservableObject {
         OpenSessionSummary(id: controller.id, title: controller.title, carrier: controller.target.carrierLabel,
                            endpoint: controller.target.endpoint, health: LinkHealth.state(of: controller.session),
                            status: Self.status(of: controller), attention: controller.attention,
-                           isOnScreen: controller.id == visibleID, isLive: Self.isLive(controller))
+                           isOnScreen: controller.id == visibleID, isLive: Self.isLive(controller),
+                           forwardsAgent: controller.agent.isForwarding)
     }
 
     /// One line on where a session stands, in the user's words.
@@ -281,6 +284,7 @@ final class SessionManager: ObservableObject {
             session.$resumeIssue.map { _ in () }.eraseToAnyPublisher(),
             controller.$attention.map { _ in () }.eraseToAnyPublisher(),
             controller.$closedInBackground.map { _ in () }.eraseToAnyPublisher(),
+            controller.agent.$status.map { _ in () }.eraseToAnyPublisher(),
         ]
         var cancellables = [Publishers.MergeMany(changes).dropFirst(changes.count).sink { [weak self] in
             self?.objectWillChange.send()
