@@ -12,6 +12,8 @@ let package = Package(
         // Mosh (UDP state-sync) implementation of the contract, bootstrapped over SSH.
         // Independent implementation: no mosh code, no third-party dependencies.
         .library(name: "ClackMosh", targets: ["ClackMosh"]),
+        // SFTP v3 file access over an SSH `sftp` subsystem channel. Our own client.
+        .library(name: "ClackSFTP", targets: ["ClackSFTP"]),
         .executable(name: "clack-cli", targets: ["clack-cli"]),
     ],
     dependencies: [
@@ -37,7 +39,8 @@ let package = Package(
         // AES from CommonCrypto, zlib and Network.framework from the OS. SwiftTerm (headless)
         // holds the client's copies of the server screen for diff bases and predictions.
         .target(name: "ClackMosh", dependencies: ["ClackTransport", "ClackSSH", .product(name: "SwiftTerm", package: "SwiftTerm")]),
-        .executableTarget(name: "clack-cli", dependencies: ["ClackSSH"]),
+        .target(name: "ClackSFTP", dependencies: ["ClackTransport", "ClackSSH"]),
+        .executableTarget(name: "clack-cli", dependencies: ["ClackSSH", "ClackSFTP"]),
         .testTarget(name: "ClackTransportTests", dependencies: ["ClackTransport"]),
         .testTarget(
             name: "ClackSSHTests",
@@ -52,5 +55,6 @@ let package = Package(
             name: "ClackMoshTests",
             dependencies: ["ClackMosh", "ClackSSH", .product(name: "SwiftTerm", package: "SwiftTerm")]
         ),
+        .testTarget(name: "ClackSFTPTests", dependencies: ["ClackSFTP", "ClackSSH", "ClackTransport"]),
     ]
 )

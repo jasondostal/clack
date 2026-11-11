@@ -142,6 +142,19 @@ for P in $PALETTES; do
     done
     shoot sync-keychain-ask -debugSampleHosts YES -debugSettings YES -debugSync synced -debugSyncAsk on
 
+    # --- Files (SFTP browser), on the in-memory demo tree ---
+    # Home folder (folders first, a link to a folder, sizes and dates), dotfiles shown,
+    # a subfolder, the transfer tray (two running downloads, one done), the new folder
+    # card, a folder delete confirmation, a refused folder's notice, largest text.
+    shoot files -debugFiles YES
+    shoot files-hidden -debugFiles YES -debugFilesHidden YES
+    shoot files-sub -debugFiles YES -debugFilesPath /home/demo/projects
+    shoot files-transfers -debugFiles YES -debugFilesPath /home/demo/backups -debugFilesTransfer YES
+    shoot files-new-folder -debugFiles YES -debugFilesNewFolder YES
+    shoot files-delete -debugFiles YES -debugFilesDelete photos
+    shoot files-notice -debugFiles YES -debugFilesNotice YES
+    shoot files-xl -debugFiles YES "${XL[@]}"
+
     # --- Phase 2: terminal ---
     # Something on the clipboard so the paste key shows enabled.
     printf 'ls -la' | xcrun simctl pbcopy "$DEVICE"

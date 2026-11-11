@@ -29,6 +29,8 @@ struct HostListView: View {
         case keys
         case knownHosts
         case settings
+        /// The file browser for a saved host, or the demo tree.
+        case files(FilesTarget)
 
         var id: String {
             switch self {
@@ -39,6 +41,8 @@ struct HostListView: View {
             case .keys: return "keys"
             case .knownHosts: return "known"
             case .settings: return "settings"
+            case .files(.host(let host)): return "files-" + host.id.uuidString
+            case .files(.demo): return "files-demo"
             }
         }
     }
@@ -78,6 +82,7 @@ struct HostListView: View {
                 case .keys: KeyListView()
                 case .knownHosts: KnownHostsView()
                 case .settings: SettingsView()
+                case .files(let target): FileBrowserView(target: target)
                 }
             }
             .environment(\.palette, p)
@@ -116,6 +121,7 @@ struct HostListView: View {
             Menu {
                 Button { panel = .quickConnect(prefill: "") } label: { Label("Quick connect", systemImage: "bolt") }
                 Button { openSession(.demo) } label: { Label("Demo session", systemImage: "terminal") }
+                Button { panel = .files(.demo) } label: { Label("Demo files", systemImage: "folder") }
                 Divider()
                 Button { panel = .keys } label: { Label("Keys", systemImage: "key") }
                 Button { panel = .knownHosts } label: { Label("Known hosts", systemImage: "checkmark.shield") }
@@ -208,7 +214,8 @@ struct HostListView: View {
                          connect: { openSession(.host(host)) },
                          edit: { panel = .editHost(host) },
                          duplicate: { duplicate(host) },
-                         delete: { confirmDelete(host) })
+                         delete: { confirmDelete(host) },
+                         files: { panel = .files(.host(host)) })
                     .padding(.horizontal, Space.gutter)
                     .padding(.vertical, Space.xs + 1)
                     .listRowInsets(EdgeInsets())
@@ -378,6 +385,8 @@ struct HostCard: View {
     let edit: () -> Void
     let duplicate: () -> Void
     let delete: () -> Void
+    /// Opens the file browser (SFTP). nil: no Files item.
+    var files: (() -> Void)? = nil
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.palette) private var p
@@ -415,6 +424,7 @@ struct HostCard: View {
             .accessibilityHint("Connects")
             .accessibilityAddTraits(.isButton)
             .accessibilityAction(named: "Edit", edit)
+            .accessibilityAction(named: "Files") { files?() }
             .accessibilityAction(named: "Duplicate", duplicate)
             .accessibilityAction(named: "Delete", delete)
     }
@@ -429,6 +439,9 @@ struct HostCard: View {
     @ViewBuilder private func menuItems(includeConnect: Bool) -> some View {
         if includeConnect {
             Button(action: connect) { Label("Connect", systemImage: "play") }
+        }
+        if let files {
+            Button(action: files) { Label("Files", systemImage: "folder") }
         }
         Button(action: edit) { Label("Edit", systemImage: "pencil") }
         Button(action: duplicate) { Label("Duplicate", systemImage: "plus.square.on.square") }
