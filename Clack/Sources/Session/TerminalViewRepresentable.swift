@@ -19,11 +19,11 @@ struct TerminalViewRepresentable: UIViewRepresentable {
         options.scrollback = 10_000
         options.termName = "xterm-256color"
         let view = SessionTerminalView(frame: .zero,
-                                       font: .monospacedSystemFont(ofSize: LaunchOptions.fontSize, weight: .regular),
+                                       font: Typeface.terminal(size: LaunchOptions.fontSize),
                                        options: options)
         view.nativeBackgroundColor = .black
         view.nativeForegroundColor = UIColor(white: 0.9, alpha: 1)
-        view.caretColor = UIColor(red: 0.40, green: 0.85, blue: 0.56, alpha: 1)
+        view.caretColor = Palette.current.accent.uiColor
         view.keyboardAppearance = .dark
         view.optionAsMetaKey = true
         view.autocorrectionType = .no
@@ -35,7 +35,15 @@ struct TerminalViewRepresentable: UIViewRepresentable {
 
         let accessory = KeyAccessoryView(terminal: view)
         view.inputAccessoryView = accessory
-        view.onStickyControlChange = { [weak accessory] active in accessory?.setControlActive(active) }
+        view.onControlLatchChange = { [weak accessory] state in accessory?.setControlState(state) }
+        #if DEBUG
+        // Screenshot states for the ctrl key: -debugCtrl oneShot|locked.
+        switch LaunchOptions.debugCtrl {
+        case "oneShot": view.controlLatch.tap(at: 0)
+        case "locked": view.controlLatch.tap(at: 0); view.controlLatch.tap(at: 0.1)
+        default: break
+        }
+        #endif
 
         // `rangeChanged` on every drawn frame: when predictions may be redrawn.
         view.notifyUpdateChanges = true

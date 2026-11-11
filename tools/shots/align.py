@@ -8,7 +8,10 @@ real copy), and compares them pixel by pixel left of the cursor, searching small
 vertical/horizontal shifts. It also counts caret-coloured pixels anywhere else
 on the cursor's row (a stray second caret).
 
-    tools/shots/align.py tools/shots/out/predict-portrait.png [--flagged]
+    tools/shots/align.py tools/shots/out/a-predict-portrait.png [--flagged] [--palette a|b]
+
+The caret colour is the palette's accent (Clack/Sources/Design/Palette.swift);
+--palette picks it (default: from the file name's a-/b- prefix, else a).
 
 Needs numpy and Pillow.
 """
@@ -17,10 +20,16 @@ import sys
 import numpy as np
 from PIL import Image
 
-CARET = np.array([102, 217, 143])  # TerminalViewRepresentable's caretColor
+import os
+
+# The caret is the palette accent (Palette.swift: graphite / slate).
+ACCENTS = {"a": [0xFF, 0x6A, 0x2C], "b": [0x5C, 0xB2, 0xFF]}
 
 path = sys.argv[1]
 flagged = "--flagged" in sys.argv
+palette = sys.argv[sys.argv.index("--palette") + 1] if "--palette" in sys.argv else (
+    os.path.basename(path)[0] if os.path.basename(path)[:2] in ("a-", "b-") else "a")
+CARET = np.array(ACCENTS[palette])
 rgb = np.asarray(Image.open(path).convert("RGB")).astype(int)
 gray = rgb.mean(axis=2)
 

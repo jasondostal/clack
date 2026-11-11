@@ -16,6 +16,7 @@ import Foundation
 ///                                 meanwhile (predicted local echo, as over a slow
 ///                                 link); its history then shows the screenshot line
 ///     -demoPredictFlagged YES     with -demoEchoDelay: predictions are underlined
+///     -palette a|b                colour palette candidate (default a)
 ///     -predictionMode adaptive|always|never
 ///                                 the prediction setting, for this run only
 ///
@@ -42,6 +43,18 @@ import Foundation
 ///     -debugSaveOffer user@host[:port]
 ///                                 show the "save this host?" offer on the hosts list
 ///     -debugFontSize <points>     terminal font size (default 13)
+///     -debugKeyPress <legend>     hold that accessory key down (esc, ctrl, |, left …)
+///     -debugCtrl oneShot|locked   start with sticky ctrl latched
+///     -debugStripOffset <keys>    scroll the symbol strip this many keys in
+///     -debugFreshHosts YES        start with no saved hosts (deletes them)
+///     -debugEditorFill <text>     type/paste this into the editor's hostname field
+///     -debugEditorFocus <field>   focus an editor field (name, hostname, port,
+///                                 username, password, command) with the keyboard up
+///     -debugEditorSave YES        press Save in the editor (shows its problems)
+///     -debugConnectHold <step>    demo connect stops at a step (connecting,
+///                                 hostKey, authenticating) to show the progress card;
+///                                 "fail" fails at sign-in (the failed card)
+///     -debugSettings YES          open the settings screen
 ///     -debugMoshDelay <ms>        mosh sessions add this one-way delay in each
 ///                                 direction on our side (a slow link to a near server)
 enum LaunchOptions {
@@ -75,6 +88,15 @@ enum LaunchOptions {
         return value > 0 ? CGFloat(value) : 13
     }
     static var moshDelay: Int { max(0, defaults.integer(forKey: "debugMoshDelay")) }
+    static var debugKeyPress: String? { defaults.string(forKey: "debugKeyPress") }
+    static var debugCtrl: String? { defaults.string(forKey: "debugCtrl") }
+    static var debugStripOffset: Int? { defaults.object(forKey: "debugStripOffset") == nil ? nil : defaults.integer(forKey: "debugStripOffset") }
+    static var freshHosts: Bool { defaults.bool(forKey: "debugFreshHosts") }
+    static var editorFill: String? { defaults.string(forKey: "debugEditorFill") }
+    static var editorFocus: String? { defaults.string(forKey: "debugEditorFocus") }
+    static var editorSave: Bool { defaults.bool(forKey: "debugEditorSave") }
+    static var connectHold: String? { defaults.string(forKey: "debugConnectHold") }
+    static var settings: Bool { defaults.bool(forKey: "debugSettings") }
     static var typeInterval: Double? {
         let ms = defaults.double(forKey: "debugTypeInterval")
         return ms > 0 ? ms / 1000 : nil
@@ -93,5 +115,6 @@ enum LaunchOptions {
     static var typeInterval: Double? { nil }
     static var fontSize: CGFloat { 13 }
     static var moshDelay: Int { 0 }
+    static var connectHold: String? { nil }
     #endif
 }
