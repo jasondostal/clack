@@ -303,9 +303,9 @@ final class MoshClient {
         var overlay = predictor.overlay(truth: screens.display, afterOutput: outputCount)
         overlay.afterResizes = resizesTaken
         if overlay.isEmpty && lastOverlay.isEmpty { return }
-        if overlay.cells == lastOverlay.cells && overlay.cursor == lastOverlay.cursor
-            && overlay.afterResizes == lastOverlay.afterResizes { return }
-        if overlay.isEmpty { overlay.afterOutput = outputCount }
+        // A non-empty overlay goes out again after every output event, so the one the
+        // app holds always names the screen it was computed for.
+        if overlay == lastOverlay { return }
         lastOverlay = overlay
         effects.overlay = overlay
     }
