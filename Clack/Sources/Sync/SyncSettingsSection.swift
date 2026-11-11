@@ -14,7 +14,7 @@ struct SyncSettingsSection: View {
             VStack(spacing: 0) {
                 SettingToggleRow(
                     title: "Sync with iCloud",
-                    detail: "Hosts, trusted host keys and these settings, on your devices signed in to the same Apple Account. Off: this iPhone keeps what it has and stops sending or receiving changes.",
+                    detail: "Hosts, trusted host keys, snippets and these settings, on your devices signed in to the same Apple Account. Off: this iPhone keeps what it has and stops sending or receiving changes.",
                     isOn: Binding(get: { sync.enabled }, set: { sync.setEnabled($0) }))
                 CardDivider()
                 SettingToggleRow(
@@ -69,7 +69,7 @@ struct SyncSettingsSection: View {
             let ago = LastConnectedText.describe(date, now: now)
             return "Last synced " + (["Just now", "Yesterday"].contains(ago) ? ago.lowercased() : ago) + "."
         case .full(let count):
-            return "Clack's iCloud storage is full: \(count == 1 ? "1 item stays" : "\(count) items stay") on this iPhone only. Deleting hosts you no longer use makes room."
+            return "Clack's iCloud storage is full: \(count == 1 ? "1 item stays" : "\(count) items stay") on this iPhone only. Deleting hosts or snippets you no longer use makes room."
         }
     }
 

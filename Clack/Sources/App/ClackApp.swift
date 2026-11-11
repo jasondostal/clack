@@ -6,6 +6,7 @@ import UIKit
 struct ClackApp: App {
     @StateObject private var hosts: HostStore
     @StateObject private var activity: HostActivityStore
+    @StateObject private var snippets: SnippetStore
     @StateObject private var theme = ThemeStore()
     @StateObject private var sync: CloudSync
 
@@ -19,9 +20,11 @@ struct ClackApp: App {
         #endif
         let hosts = HostStore()
         let activity = HostActivityStore()
-        let sync = CloudSync.forApp(hosts: hosts, activity: activity)
+        let snippets = SnippetStore()
+        let sync = CloudSync.forApp(hosts: hosts, activity: activity, snippets: snippets)
         _hosts = StateObject(wrappedValue: hosts)
         _activity = StateObject(wrappedValue: activity)
+        _snippets = StateObject(wrappedValue: snippets)
         _sync = StateObject(wrappedValue: sync)
     }
 
@@ -32,6 +35,7 @@ struct ClackApp: App {
             RootView()
                 .environmentObject(hosts)
                 .environmentObject(activity)
+                .environmentObject(snippets)
                 .environmentObject(theme)
                 .environmentObject(sync)
                 .environmentObject(ResumeCoordinator.shared)
@@ -46,6 +50,7 @@ struct RootView: View {
     @EnvironmentObject private var hosts: HostStore
     @EnvironmentObject private var activity: HostActivityStore
     @EnvironmentObject private var resume: ResumeCoordinator
+    @EnvironmentObject private var snippets: SnippetStore
     @State private var activeSession: SessionTarget?
     @State private var panel: HostListView.Panel?
     @State private var saveOffer: HostProfile?
@@ -75,6 +80,7 @@ struct RootView: View {
         resume.loadStored()
         #if DEBUG
         await DebugSeeding.apply(to: hosts, activity: activity)
+        DebugSeeding.seedSnippets(into: snippets)
         if LaunchOptions.landscape,
            let scene = UIApplication.shared.connectedScenes.first(where: { $0 is UIWindowScene }) as? UIWindowScene {
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { error in
@@ -93,6 +99,8 @@ struct RootView: View {
             panel = .knownHosts
         } else if LaunchOptions.keys || LaunchOptions.keyImport != nil || LaunchOptions.keyDelete != nil {
             panel = .keys
+        } else if LaunchOptions.opensSnippets {
+            panel = .snippets
         } else if LaunchOptions.settings {
             panel = .settings
         } else if let files = LaunchOptions.files {

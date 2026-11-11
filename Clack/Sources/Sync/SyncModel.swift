@@ -13,6 +13,7 @@ import ClackTransport
 //                      tombstone; the hash is of "name" / "[name]:port" because
 //                      keys are limited to 64 bytes
 //   set.<name>         one app setting                             ~0.1 KB
+//   snip.<uuid>        a snippet, or its tombstone (SnippetSync.swift)  ~0.2–4.5 KB
 //
 // Every record carries `v` (format version) and a modified time. A record with a
 // newer `v` than this build understands, or one that doesn't decode, is left alone:

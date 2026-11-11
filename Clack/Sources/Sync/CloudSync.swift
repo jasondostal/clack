@@ -1,7 +1,7 @@
 import Foundation
 import UIKit
 
-/// iCloud sync of hosts, known hosts and settings, through iCloud key-value storage,
+/// iCloud sync of hosts, known hosts, settings and snippets, through iCloud key-value storage,
 /// plus the "Sync keys and passwords" switch (iCloud Keychain, CredentialSync.swift).
 ///
 /// - On by default; one master switch. Off: nothing is pushed or pulled, local data
@@ -47,6 +47,7 @@ final class CloudSync: ObservableObject {
     private let store: CloudKeyValueStore
     private let hosts: HostStore
     private let knownHosts: KnownHostsStore
+    private let snippets: SnippetStore?
     private let settings: SettingsBackend
     private let prefs: UserDefaults
     private let credentials: CredentialStore?
@@ -57,11 +58,13 @@ final class CloudSync: ObservableObject {
     private var started = false
 
     init(store: CloudKeyValueStore, hosts: HostStore, knownHosts: KnownHostsStore,
+         snippets: SnippetStore? = nil,
          settings: SettingsBackend, prefs: UserDefaults, credentials: CredentialStore?,
          isAvailable: @escaping () -> Bool) {
         self.store = store
         self.hosts = hosts
         self.knownHosts = knownHosts
+        self.snippets = snippets
         self.settings = settings
         self.prefs = prefs
         self.credentials = credentials
@@ -71,8 +74,8 @@ final class CloudSync: ObservableObject {
     }
 
     /// The app's sync: the real iCloud store, the shared stores.
-    static func live(hosts: HostStore) -> CloudSync {
-        CloudSync(store: UbiquitousCloudStore(), hosts: hosts, knownHosts: .shared,
+    static func live(hosts: HostStore, snippets: SnippetStore? = nil) -> CloudSync {
+        CloudSync(store: UbiquitousCloudStore(), hosts: hosts, knownHosts: .shared, snippets: snippets,
                   settings: UserDefaultsSettings(), prefs: .standard, credentials: .shared,
                   isAvailable: { FileManager.default.ubiquityIdentityToken != nil })
     }
@@ -83,6 +86,7 @@ final class CloudSync: ObservableObject {
         started = true
         noteSettingChanges()
         hosts.onLocalChange = { [weak self] ids in self?.pushHosts(ids) }
+        snippets?.onLocalChange = { [weak self] ids in self?.pushSnippets(ids) }
         knownHosts.onLocalChange { [weak self] name in
             // Trust happens on the transport's task; forget (Known hosts) on the main thread.
             if Thread.isMainThread {
@@ -184,6 +188,7 @@ final class CloudSync: ObservableObject {
         let now = hosts.clock.now
         hosts.purgeTombstones(now: now)
         knownHosts.purgeForgotten(now: now)
+        snippets?.purgeTombstones(now: now)
         noteSettingChanges()
         let joining = !prefs.bool(forKey: Self.joinedKey)
         var writer = Writer(store: store, makeRoom: makeRoom)
@@ -191,6 +196,8 @@ final class CloudSync: ObservableObject {
         mergeSettings(keys: SyncedSettings.all.map(\.key), joining: joining, writer: &writer)
         mergeHosts(ids: nil, joining: joining, writer: &writer)
         mergePins(names: nil, writer: &writer)
+        // Last: near the limit, everything above is written before any snippet.
+        if let snippets { SnippetSyncPass.merge(snippets, ids: nil, joining: joining, writer: &writer) }
         prefs.set(true, forKey: Self.joinedKey)
         finish(writer, full: true, clearsViolation: !makeRoom)
     }
@@ -199,6 +206,13 @@ final class CloudSync: ObservableObject {
         guard active else { return }
         var writer = Writer(store: store)
         mergeHosts(ids: ids, joining: false, writer: &writer)
+        finish(writer, full: false)
+    }
+
+    private func pushSnippets(_ ids: Set<UUID>) {
+        guard active, let snippets else { return }
+        var writer = Writer(store: store)
+        SnippetSyncPass.merge(snippets, ids: ids, joining: false, writer: &writer)
         finish(writer, full: false)
     }
 
@@ -413,10 +427,15 @@ struct Writer {
             refused.insert(key)
             return
         }
+        // Snippets live within their own share: make room among their own deletes only.
+        let isSnippet = key.hasPrefix(SyncKeys.snippetPrefix)
+        if isSnippet, !snippetFits(data, key) {
+            dropTombstones(prefix: SyncKeys.snippetPrefix, until: { $0.snippetFits(data, key) })
+        }
         if !fits(data, key) {
             dropTombstones(until: { $0.fits(data, key) })
         }
-        guard fits(data, key) else {
+        guard fits(data, key), !isSnippet || snippetFits(data, key) else {
             refused.insert(key)
             return
         }
@@ -433,6 +452,17 @@ struct Writer {
         return newKeys <= CloudLimits.keyBudget && bytes - old + CloudLimits.cost(key: key, value: data) <= CloudLimits.byteBudget
     }
 
+    /// Whether a snippet record fits in the snippets' share of the budget.
+    private func snippetFits(_ data: Data, _ key: String) -> Bool {
+        var count = 0, total = 0
+        for (existing, value) in contents where existing.hasPrefix(SyncKeys.snippetPrefix) && existing != key {
+            count += 1
+            total += CloudLimits.cost(key: existing, value: value)
+        }
+        return count + 1 <= CloudLimits.snippetKeyBudget
+            && total + CloudLimits.cost(key: key, value: data) <= CloudLimits.snippetByteBudget
+    }
+
     /// Removes expired tombstones from the store (any device may).
     mutating func dropExpiredTombstones(now: Date) {
         for (key, date) in tombstones() where SyncRules.isExpired(deletedAt: date, now: now) {
@@ -440,11 +470,12 @@ struct Writer {
         }
     }
 
-    /// Drops tombstones oldest first until `done` (all of them if it never is).
+    /// Drops tombstones (those under `prefix`, if given) oldest first until `done`
+    /// (all of them if it never is).
     @discardableResult
-    private mutating func dropTombstones(until done: (Writer) -> Bool) -> Int {
+    private mutating func dropTombstones(prefix: String? = nil, until done: (Writer) -> Bool) -> Int {
         var dropped = 0
-        for (key, _) in tombstones().sorted(by: { $0.1 < $1.1 }) {
+        for (key, _) in tombstones().sorted(by: { $0.1 < $1.1 }) where prefix.map({ key.hasPrefix($0) }) ?? true {
             if done(self) { break }
             remove(key)
             dropped += 1
@@ -467,6 +498,10 @@ struct Writer {
             }
             if key.hasPrefix(SyncKeys.pinPrefix), let record = SyncCoding.decode(PinRecord.self, from: data),
                record.isForgotten {
+                return (key, record.modified)
+            }
+            if key.hasPrefix(SyncKeys.snippetPrefix), let record = SyncCoding.decode(SnippetRecord.self, from: data),
+               record.isDeleted {
                 return (key, record.modified)
             }
             return nil
