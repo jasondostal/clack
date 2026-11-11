@@ -66,6 +66,11 @@ import Foundation
 ///                                 open the key import panel (from Keys): empty,
 ///                                 with text that isn't a key, or with a sample key
 ///     -debugKeyDelete <name>      Keys: ask to delete that key (the warning)
+///     -debugKeyGenerate ed25519|enclave|enclave-form|form
+///                                 open the new key panel (from Keys); ed25519 and
+///                                 enclave generate that kind at once (shows its
+///                                 public key), enclave-form starts on the enclave
+///     -debugKeyDetail <name>      Keys: open that key's panel (public key, delete)
 ///     -debugForgetHost <hostname> Known hosts: ask to forget that host's key
 ///     -debugPaste <text>          session: paste this as if from the clipboard
 ///                                 ("\n" = newline; several lines ask first)
@@ -141,6 +146,8 @@ enum LaunchOptions {
     static var sampleKeys: Bool { defaults.bool(forKey: "debugSampleKeys") }
     static var keyImport: String? { defaults.string(forKey: "debugKeyImport") }
     static var keyDelete: String? { defaults.string(forKey: "debugKeyDelete") }
+    static var keyGenerate: String? { defaults.string(forKey: "debugKeyGenerate") }
+    static var keyDetail: String? { defaults.string(forKey: "debugKeyDetail") }
     static var forgetHost: String? { defaults.string(forKey: "debugForgetHost") }
     static var paste: String? {
         defaults.string(forKey: "debugPaste").map { $0.replacingOccurrences(of: "\\n", with: "\n") }

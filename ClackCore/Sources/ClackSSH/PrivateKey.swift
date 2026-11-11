@@ -250,7 +250,7 @@ enum PrivateKeyParser {
 }
 
 extension ByteBuffer {
-    fileprivate mutating func readSSHBuffer() -> ByteBuffer? {
+    mutating func readSSHBuffer() -> ByteBuffer? {
         let save = self
         guard let length = readInteger(as: UInt32.self), let slice = readSlice(length: Int(length)) else {
             self = save
@@ -259,11 +259,11 @@ extension ByteBuffer {
         return slice
     }
 
-    fileprivate mutating func readSSHBytes() -> Data? {
+    mutating func readSSHBytes() -> Data? {
         readSSHBuffer().map { Data($0.readableBytesView) }
     }
 
-    fileprivate mutating func readSSHStringValue() -> String? {
+    mutating func readSSHStringValue() -> String? {
         readSSHBuffer().flatMap { String(bytes: $0.readableBytesView, encoding: .utf8) }
     }
 }

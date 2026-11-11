@@ -2,10 +2,11 @@ import Foundation
 import Security
 import ClackTransport
 
-/// A private key the user imported, as listed in the UI (no secret material).
+/// A private key the user imported or made here, as listed in the UI (no secret material).
 struct StoredKeyInfo: Identifiable, Equatable, Sendable {
     var id: UUID
     var name: String
+    var kind: StoredKeyKind = .openSSH
 }
 
 enum CredentialError: LocalizedError, Equatable {
@@ -13,6 +14,8 @@ enum CredentialError: LocalizedError, Equatable {
     case missingKey
     case notOpenSSHKey
     case promptCancelled
+    /// A device-bound (Secure Enclave) key couldn't be made or used.
+    case deviceKey(String)
 
     var errorDescription: String? {
         switch self {
@@ -20,11 +23,13 @@ enum CredentialError: LocalizedError, Equatable {
             let message = SecCopyErrorMessageString(status, nil) as String? ?? "status \(status)"
             return "Keychain: \(message)"
         case .missingKey:
-            return "The private key this host uses isn't in the Keychain on this device. If it was imported on another device, turn on Sync keys and passwords in Settings on both; otherwise edit the host to pick another."
+            return "The private key this host uses isn't in the Keychain on this device. If it was imported on another device, turn on Sync keys and passwords in Settings on both; otherwise edit the host to pick another. (A Secure Enclave key can't be brought over: it exists only on the device that made it.)"
         case .notOpenSSHKey:
             return "That isn't an OpenSSH private key (it should start with -----BEGIN OPENSSH PRIVATE KEY-----)."
         case .promptCancelled:
             return "Not connected: no password or passphrase entered."
+        case .deviceKey(let message):
+            return message
         }
     }
 }
@@ -46,6 +51,8 @@ final class CredentialStore: CredentialSource, @unchecked Sendable {
 
     let passwordService: String
     let keyService: String
+    /// Device-bound (Secure Enclave) keys: always this-device-only, never synced (DeviceKeys.swift).
+    let deviceKeyService: String
     let queue = DispatchQueue(label: "dev.ducktyping.clack.keychain")
     /// Where the sync choice is saved (nil: not saved, for tests).
     let preferences: UserDefaults?
@@ -55,6 +62,7 @@ final class CredentialStore: CredentialSource, @unchecked Sendable {
     init(servicePrefix: String = "dev.ducktyping.clack", preferences: UserDefaults? = .standard) {
         passwordService = servicePrefix + ".password"
         keyService = servicePrefix + ".privatekey"
+        deviceKeyService = servicePrefix + ".devicekey"
         self.preferences = preferences
         syncMode = preferences?.bool(forKey: Self.synchronizesKey) ?? false
     }
@@ -123,21 +131,25 @@ final class CredentialStore: CredentialSource, @unchecked Sendable {
             ]
             var result: CFTypeRef?
             let status = SecItemCopyMatching(query as CFDictionary, &result)
-            if status == errSecItemNotFound { return [] }
-            guard status == errSecSuccess else { throw CredentialError.keychain(status) }
+            guard status == errSecSuccess || status == errSecItemNotFound else { throw CredentialError.keychain(status) }
             let items = result as? [[String: Any]] ?? []
             var seen = Set<UUID>()
-            return items.compactMap { attrs -> StoredKeyInfo? in
+            let openSSH = items.compactMap { attrs -> StoredKeyInfo? in
                 guard let account = attrs[kSecAttrAccount as String] as? String,
                       let id = UUID(uuidString: account), seen.insert(id).inserted else { return nil }
                 return StoredKeyInfo(id: id, name: attrs[kSecAttrLabel as String] as? String ?? "key")
             }
+            let deviceBound = try self.listDeviceKeys()
+            return (openSSH + deviceBound)
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         }
     }
 
     func deleteKey(id: UUID) async throws {
-        try await run { try Self.delete(service: self.keyService, account: id.uuidString, scope: self.scope) }
+        try await run {
+            try Self.delete(service: self.keyService, account: id.uuidString, scope: self.scope)
+            try self.deleteDeviceKey(account: id.uuidString)
+        }
     }
 
     /// A stored key's text, passphrase (if saved) and display name.
