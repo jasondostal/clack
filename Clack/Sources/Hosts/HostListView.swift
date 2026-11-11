@@ -10,11 +10,14 @@ struct HostListView: View {
     /// A quick-connect host that worked, offered for saving.
     @Binding var saveOffer: HostProfile?
 
-    @State private var pendingDelete: HostProfile?
+    @State private var confirmation: ConfirmationRequest?
     @State private var errorMessage: String?
+    /// Reordering: cards show drag handles, a tap no longer connects.
+    @State private var reordering = false
     /// Opened once the quick-connect panel has finished closing.
     @State private var pendingSession: SessionTarget?
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.palette) private var p
 
     enum Panel: Identifiable {
         case newHost
@@ -76,18 +79,10 @@ struct HostListView: View {
                 case .settings: SettingsView()
                 }
             }
-            .presentationBackground(Palette.current.canvas.color)
+            .environment(\.palette, p)
+            .presentationBackground(p.canvas.color)
         }
-        .confirmationDialog(
-            "Delete \(pendingDelete?.name ?? "host")?",
-            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
-            titleVisibility: .visible,
-            presenting: pendingDelete
-        ) { host in
-            Button("Delete host", role: .destructive) { delete(host) }
-        } message: { _ in
-            Text("Its saved password is deleted too. Imported keys stay in Keys.")
-        }
+        .confirmationPanel($confirmation)
         .alert("Couldn't save", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -108,9 +103,15 @@ struct HostListView: View {
         HStack(alignment: .center, spacing: Space.xs) {
             Text("Hosts")
                 .font(.largeTitle.weight(.bold))
-                .foregroundStyle(Palette.current.text.color)
+                .foregroundStyle(p.text.color)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: Space.s)
+            if reordering {
+                Button("Done") { withAnimation(Motion.animation(reduceMotion: Motion.reduceMotion)) { reordering = false } }
+                    .buttonStyle(KeycapButtonStyle(kind: .primary, compact: true))
+                    .padding(.trailing, Space.s)
+                    .accessibilityHint("Stops reordering")
+            } else {
             Menu {
                 Button { panel = .quickConnect(prefill: "") } label: { Label("Quick connect", systemImage: "bolt") }
                 Button { openSession(.demo) } label: { Label("Demo session", systemImage: "terminal") }
@@ -118,15 +119,22 @@ struct HostListView: View {
                 Button { panel = .keys } label: { Label("Keys", systemImage: "key") }
                 Button { panel = .knownHosts } label: { Label("Known hosts", systemImage: "checkmark.shield") }
                 Button { panel = .settings } label: { Label("Settings", systemImage: "gearshape") }
+                if hosts.hosts.count > 1 {
+                    Divider()
+                    Button { withAnimation(Motion.animation(reduceMotion: Motion.reduceMotion)) { reordering = true } } label: {
+                        Label("Reorder hosts", systemImage: "arrow.up.arrow.down")
+                    }
+                }
             } label: {
                 Image(systemName: "ellipsis")
             }
             .buttonStyle(IconButtonStyle())
             .accessibilityLabel("More")
-            .accessibilityHint("Quick connect, demo session, keys, known hosts and settings")
+            .accessibilityHint("Quick connect, demo session, keys, known hosts, settings and reordering")
             Button { panel = .newHost } label: { Image(systemName: "plus") }
                 .buttonStyle(IconButtonStyle(prominent: true))
                 .accessibilityLabel("Add host")
+            }
         }
         .padding(.leading, Space.gutter)
         .padding(.trailing, Space.s)
@@ -136,8 +144,7 @@ struct HostListView: View {
 
     /// Looks like a prompt waiting for an address; opens quick connect.
     private var quickConnectBar: some View {
-        let p = Palette.current
-        return Button { panel = .quickConnect(prefill: "") } label: {
+        Button { panel = .quickConnect(prefill: "") } label: {
             HStack(spacing: Space.s) {
                 Image(systemName: "bolt.fill")
                     .font(.subheadline)
@@ -172,10 +179,16 @@ struct HostListView: View {
         List {
             Group {
                 header
-                quickConnectBar
-                    .padding(.horizontal, Space.gutter)
-                    .padding(.bottom, Space.s)
-                if let offer = saveOffer {
+                if reordering {
+                    SectionNote("Drag a card by its handle to move it. Done when finished.", symbol: "arrow.up.arrow.down")
+                        .padding(.horizontal, Space.gutter)
+                        .padding(.bottom, Space.s)
+                } else {
+                    quickConnectBar
+                        .padding(.horizontal, Space.gutter)
+                        .padding(.bottom, Space.s)
+                }
+                if let offer = saveOffer, !reordering {
                     saveOfferCard(offer)
                         .padding(.horizontal, Space.gutter)
                         .padding(.bottom, Space.s)
@@ -187,19 +200,21 @@ struct HostListView: View {
 
             ForEach(hosts.hosts) { host in
                 HostCard(host: host, lastConnected: activity.lastConnected(host.id),
+                         reordering: reordering,
                          connect: { openSession(.host(host)) },
                          edit: { panel = .editHost(host) },
                          duplicate: { duplicate(host) },
-                         delete: { pendingDelete = host })
+                         delete: { confirmDelete(host) })
                     .padding(.horizontal, Space.gutter)
                     .padding(.vertical, Space.xs + 1)
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button(role: .destructive) { pendingDelete = host } label: { Label("Delete", systemImage: "trash") }
+                        Button { confirmDelete(host) } label: { Label("Delete", systemImage: "trash") }
+                            .tint(p.error.color.opacity(0.85))
                         Button { panel = .editHost(host) } label: { Label("Edit", systemImage: "pencil") }
-                            .tint(Color(Palette.current.stroke.uiColor))
+                            .tint(p.stroke.color)
                     }
             }
             .onMove { source, destination in
@@ -209,16 +224,25 @@ struct HostListView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, 0)
+        .environment(\.editMode, .constant(reordering ? .active : .inactive))
+        .onChange(of: hosts.hosts.count) { _, count in if count < 2 { reordering = false } }
+        #if DEBUG
+        .task { if LaunchOptions.reorder { reordering = true } }
+        #endif
     }
 
     private func saveOfferCard(_ host: HostProfile) -> some View {
-        let p = Palette.current
-        return VStack(alignment: .leading, spacing: Space.m) {
-            HStack(alignment: .firstTextBaseline) {
+        VStack(alignment: .leading, spacing: Space.m) {
+            HStack(alignment: .top, spacing: Space.m) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(p.live.color)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: Space.xxs) {
-                    Text("Save this host?")
+                    Text("That worked. Save this host?")
                         .font(.body.weight(.semibold))
                         .foregroundStyle(p.text.color)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(HostKeyTrust.endpoint(hostname: host.hostname, port: host.port, username: host.username))
                         .font(Typeface.mono(13, relativeTo: .footnote))
                         .foregroundStyle(p.textSecondary.color)
@@ -228,18 +252,43 @@ struct HostListView: View {
                 Spacer(minLength: 0)
                 Button { saveOffer = nil } label: { Image(systemName: "xmark") }
                     .buttonStyle(IconButtonStyle())
+                    .padding(.top, -Space.s)
+                    .padding(.trailing, -Space.s)
                     .accessibilityLabel("Don't save")
             }
-            Button {
-                saveOffer = nil
-                panel = .saveHost(host)
-            } label: {
-                Label("Save host", systemImage: "square.and.arrow.down").frame(maxWidth: .infinity)
+            Text(host.auth == .password
+                 ? "One tap gets you back to it next time. The password you typed wasn't kept: add it in the editor to save it."
+                 : "One tap gets you back to it next time.")
+                .font(.footnote)
+                .foregroundStyle(p.textSecondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+            AdaptiveStack(spacing: Space.s) {
+                Button { saveOffer = nil } label: { Text("Not now").frame(maxWidth: .infinity) }
+                    .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+                Button {
+                    saveOffer = nil
+                    panel = .saveHost(host)
+                } label: {
+                    Label("Save host", systemImage: "square.and.arrow.down").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(KeycapButtonStyle(kind: .primary, compact: true))
             }
-            .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
         }
         .padding(Space.l)
         .cardBackground()
+        .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+            .strokeBorder(p.live.color.opacity(0.35), lineWidth: 1))
+        .accessibilityElement(children: .contain)
+    }
+
+    private func confirmDelete(_ host: HostProfile) {
+        let title = host.name.isEmpty ? host.hostname : host.name
+        confirmation = ConfirmationRequest(
+            title: "Delete \(title)?",
+            message: "Its saved password is deleted too. Imported keys stay in Keys.",
+            detail: [HostKeyTrust.endpoint(hostname: host.hostname, port: host.port, username: host.username)],
+            confirmTitle: "Delete host", confirmSymbol: "trash", destructive: true,
+            confirm: { delete(host) })
     }
 
     // MARK: Actions
@@ -297,12 +346,14 @@ struct PressDimStyle: ButtonStyle {
 struct HostCard: View {
     let host: HostProfile
     let lastConnected: Date?
+    var reordering = false
     let connect: () -> Void
     let edit: () -> Void
     let duplicate: () -> Void
     let delete: () -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.palette) private var p
 
     /// Last connected and sign-in method: side by side, stacked at accessibility sizes.
     private var footerLayout: AnyLayout {
@@ -328,8 +379,9 @@ struct HostCard: View {
     }
 
     var body: some View {
-        Button(action: connect) { content }
+        Button(action: { if !reordering { connect() } }) { content }
             .buttonStyle(CardButtonStyle())
+            .disabled(reordering)
             .contextMenu { menuItems(includeConnect: true) }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(accessibilityText)
@@ -358,8 +410,7 @@ struct HostCard: View {
     }
 
     private var content: some View {
-        let p = Palette.current
-        return VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: Space.s) {
                 Text(title)
                     .font(.title3.weight(.semibold))
@@ -368,17 +419,21 @@ struct HostCard: View {
                 CarrierBadge(host.carrier)
                     .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
                 Spacer(minLength: Space.s)
-                Menu { menuItems(includeConnect: false) } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(p.textSecondary.color)
-                        .frame(width: 44, height: 32)
-                        .contentShape(Rectangle())
+                if !reordering {
+                    // 44 x 44 to touch; it overhangs the row so the card doesn't grow.
+                    Menu { menuItems(includeConnect: false) } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(p.textSecondary.color)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("More for \(title)")
+                    .padding(.vertical, -6)
+                    .padding(.trailing, -Space.m)
                 }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .accessibilityLabel("More for \(title)")
-                .padding(.trailing, -Space.s)
             }
             Text(endpoint)
                 .font(Typeface.mono(14, relativeTo: .subheadline))
@@ -435,6 +490,7 @@ struct CardButtonStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
+        // Full opacity when disabled (reordering): the card is still the content.
         configuration.label
             .cardBackground(pressed: configuration.isPressed)
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.985 : 1)
@@ -448,9 +504,9 @@ struct EmptyHostsView: View {
     let addHost: () -> Void
     let quickConnect: () -> Void
     let demo: () -> Void
+    @Environment(\.palette) private var p
 
     var body: some View {
-        let p = Palette.current
         VStack(spacing: Space.xl) {
             KeycapIllustration()
                 .accessibilityHidden(true)
@@ -490,8 +546,9 @@ struct EmptyHostsView: View {
 
 /// Three keycaps spelling the idea: a prompt waiting. Drawn, not an image.
 struct KeycapIllustration: View {
+    @Environment(\.palette) private var p
+
     var body: some View {
-        let p = Palette.current
         HStack(alignment: .bottom, spacing: Space.s) {
             cap(Text("ssh"), face: p.cap.color, lip: Color(p.capLip.uiColor), legend: p.capLegend.color, width: 64)
             cap(Image(systemName: "return"), face: p.accent.color, lip: Color(p.accent.mixed(with: .black, 0.45)),

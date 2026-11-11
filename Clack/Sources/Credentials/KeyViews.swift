@@ -1,68 +1,109 @@
 import SwiftUI
 import UIKit
 
-/// Imported private keys: list, import, delete.
+/// Imported private keys: list, import, delete. A panel in the app's style: X
+/// closes, Import opens the import panel, each key's trash asks before deleting and
+/// names the hosts that use it.
 struct KeyListView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.palette) private var p
     @EnvironmentObject private var hosts: HostStore
     @State private var keys: [StoredKeyInfo] = []
+    @State private var loaded = false
     @State private var importing = false
     @State private var errorMessage: String?
-    @State private var pendingDelete: StoredKeyInfo?
+    @State private var confirmation: ConfirmationRequest?
 
     var body: some View {
-        NavigationStack {
-            List {
-                if keys.isEmpty {
-                    Text("No keys yet. Import one by pasting an OpenSSH private key.")
-                        .foregroundStyle(.secondary)
+        PanelScaffold(title: "Keys", close: { dismiss() }) {
+            Button { importing = true } label: { Label("Import", systemImage: "plus") }
+                .buttonStyle(KeycapButtonStyle(kind: .primary, compact: true))
+                .padding(.trailing, Space.s)
+                .accessibilityLabel("Import a key")
+        } content: {
+            if keys.isEmpty {
+                if loaded {
+                    EmptyCard(symbol: "key.horizontal", title: "No keys yet",
+                              message: "Import an OpenSSH private key by pasting it. Hosts can then sign in with it instead of a password.")
                 }
-                ForEach(keys) { key in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Label(key.name, systemImage: "key.horizontal")
-                        let users = hostsUsing(key)
-                        if !users.isEmpty {
-                            Text("Used by " + users.joined(separator: ", "))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+            } else {
+                PanelSection("Private keys") {
+                    VStack(spacing: 0) {
+                        ForEach(Array(keys.enumerated()), id: \.element.id) { index, key in
+                            if index > 0 { CardDivider() }
+                            row(key)
                         }
                     }
-                    .swipeActions {
-                        Button(role: .destructive) { pendingDelete = key } label: { Label("Delete", systemImage: "trash") }
-                    }
+                    .cardBackground()
                 }
             }
-            .navigationTitle("Keys")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel("Close")
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button { importing = true } label: { Label("Import", systemImage: "plus") }
-                }
-            }
-            .sheet(isPresented: $importing) {
-                KeyImportView { keys.append($0); sort() }
-            }
-            .confirmationDialog(
-                "Delete \(pendingDelete?.name ?? "key")?",
-                isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
-                titleVisibility: .visible,
-                presenting: pendingDelete
-            ) { key in
-                Button("Delete key", role: .destructive) { delete(key) }
-            } message: { key in
-                Text(Self.deleteWarning(users: hostsUsing(key)))
-            }
-            .alert("Keychain", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
-                Button("OK", role: .cancel) {}
-            } message: { Text(errorMessage ?? "") }
-            .task {
-                do { keys = try await CredentialStore.shared.listKeys() } catch { errorMessage = error.localizedDescription }
-            }
+            SectionNote("Keys are kept in the Keychain on this device only. They never sync and can't be read back out of Clack.",
+                        symbol: "lock")
         }
+        .sheet(isPresented: $importing) {
+            KeyImportView(initialText: debugImportText) { keys.append($0); sort() }
+                .environment(\.palette, p)
+        }
+        .confirmationPanel($confirmation)
+        .alert("Keychain", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(errorMessage ?? "") }
+        .task {
+            do { keys = try await CredentialStore.shared.listKeys() } catch { errorMessage = error.localizedDescription }
+            loaded = true
+            #if DEBUG
+            if LaunchOptions.keyImport != nil { importing = true }
+            if let name = LaunchOptions.keyDelete, let key = keys.first(where: { $0.name == name }) {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                confirmDelete(key)
+            }
+            #endif
+        }
+    }
+
+    private var debugImportText: String {
+        #if DEBUG
+        switch LaunchOptions.keyImport {
+        case "bad": return "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3Y laptop (a public key, not the private one)"
+        case "filled": return KeyImportView.sampleText
+        default: return ""
+        }
+        #else
+        return ""
+        #endif
+    }
+
+    private func row(_ key: StoredKeyInfo) -> some View {
+        let users = hostsUsing(key)
+        return HStack(alignment: .center, spacing: Space.m) {
+            Image(systemName: "key.horizontal.fill")
+                .font(.body)
+                .foregroundStyle(p.accent.color)
+                .frame(width: 32, height: 32)
+                .background(RoundedRectangle(cornerRadius: Radius.badge + 2, style: .continuous).fill(p.raised.color))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                Text(key.name)
+                    .font(Typeface.mono(15, .medium, relativeTo: .body))
+                    .foregroundStyle(p.text.color)
+                    .lineLimit(2)
+                Text(users.isEmpty ? "Not used by any host" : "Used by " + users.joined(separator: ", "))
+                    .font(.footnote)
+                    .foregroundStyle(users.isEmpty ? p.textTertiary.color : p.textSecondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            Button { confirmDelete(key) } label: { Image(systemName: "trash") }
+                .buttonStyle(IconButtonStyle())
+                .accessibilityLabel("Delete \(key.name)")
+                .padding(.trailing, -Space.s)
+        }
+        .padding(.leading, Space.l)
+        .padding(.trailing, Space.m)
+        .padding(.vertical, Space.s)
+        .frame(minHeight: 60)
+        .accessibilityElement(children: .combine)
+        .accessibilityAction(named: "Delete") { confirmDelete(key) }
     }
 
     /// What deleting a key does, naming the hosts that would be left without one.
@@ -77,8 +118,19 @@ struct KeyListView: View {
         }
     }
 
+    private func confirmDelete(_ key: StoredKeyInfo) {
+        let users = hostsUsing(key)
+        confirmation = ConfirmationRequest(
+            title: "Delete \u{201C}\(key.name)\u{201D}?",
+            message: Self.deleteWarning(users: users),
+            detailCaption: users.isEmpty ? nil : (users.count == 1 ? "Host left without a key" : "Hosts left without a key"),
+            detail: users,
+            confirmTitle: "Delete key", confirmSymbol: "trash", destructive: true,
+            confirm: { delete(key) })
+    }
+
     private func hostsUsing(_ key: StoredKeyInfo) -> [String] {
-        hosts.hosts.filter { $0.auth == .key(id: key.id) }.map(\.name)
+        hosts.hosts.filter { $0.auth == .key(id: key.id) }.map { $0.name.isEmpty ? $0.hostname : $0.name }
     }
 
     private func sort() {
@@ -99,63 +151,128 @@ struct KeyListView: View {
 
 /// Paste an OpenSSH private key (with optional passphrase) into the Keychain.
 struct KeyImportView: View {
+    var initialText = ""
     let onImport: (StoredKeyInfo) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.palette) private var p
     @State private var name = ""
     @State private var keyText = ""
     @State private var passphrase = ""
     @State private var errorMessage: String?
     @State private var saving = false
+    @State private var loaded = false
+    @FocusState private var focus: Field?
 
-    private var looksValid: Bool {
-        CredentialStore.looksLikeOpenSSHKey(keyText.trimmingCharacters(in: .whitespacesAndNewlines))
-    }
+    enum Field: Hashable { case name, key, passphrase }
+
+    /// Screenshot text: the OpenSSH armour around a placeholder, not a key.
+    static let sampleText = """
+    -----BEGIN OPENSSH PRIVATE KEY-----
+    b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
+    QyNTUxOQAAACBzYW1wbGUga2V5IGZvciBzY3JlZW5zaG90cyBub3QgYSBrZXkAAAAA
+    -----END OPENSSH PRIVATE KEY-----
+    """
+
+    private var trimmed: String { keyText.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var looksValid: Bool { CredentialStore.looksLikeOpenSSHKey(trimmed) }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("Name") {
-                    TextField("e.g. laptop ed25519", text: $name)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-                Section {
-                    TextEditor(text: $keyText)
-                        .font(.system(size: 11, design: .monospaced))
-                        .frame(minHeight: 160)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+        PanelScaffold(title: "Import key", closeLabel: "Cancel", close: { dismiss() }) {
+            Button("Import") { Task { await save() } }
+                .buttonStyle(KeycapButtonStyle(kind: .primary, compact: true))
+                .disabled(!looksValid || saving)
+                .padding(.trailing, Space.s)
+        } content: {
+            PanelSection("Private key") {
+                keyWell
+                HStack(spacing: Space.s) {
                     Button {
                         if let text = UIPasteboard.general.string { keyText = text }
-                    } label: { Label("Paste from clipboard", systemImage: "doc.on.clipboard") }
-                } header: {
-                    Text("OpenSSH private key")
-                } footer: {
-                    if !keyText.isEmpty && !looksValid {
-                        Text("Expected text starting with -----BEGIN OPENSSH PRIVATE KEY-----").foregroundStyle(.orange)
-                    } else {
-                        Text("Stored in the Keychain on this device only.")
+                    } label: { Label("Paste", systemImage: "doc.on.clipboard") }
+                        .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+                        .accessibilityLabel("Paste key from clipboard")
+                    if !keyText.isEmpty {
+                        Button { keyText = "" } label: { Label("Clear", systemImage: "xmark") }
+                            .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
                     }
+                    Spacer(minLength: 0)
                 }
-                Section("Passphrase") {
-                    SecureField("Only if the key is encrypted", text: $passphrase)
-                }
+                keyStatus
             }
-            .navigationTitle("Import key")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel("Cancel")
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Import") { Task { await save() } }
-                        .disabled(!looksValid || saving)
-                }
+            PanelSection("Name") {
+                PanelField(label: "Name", text: $name, placeholder: "e.g. laptop ed25519", field: Field.name,
+                           focus: $focus, hint: "How the key is listed. \u{201C}key\u{201D} if empty.",
+                           submit: .next) { focus = .passphrase }
             }
-            .alert("Couldn't import", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
-                Button("OK", role: .cancel) {}
-            } message: { Text(errorMessage ?? "") }
+            PanelSection("Passphrase") {
+                PanelField(label: "Passphrase", text: $passphrase,
+                           placeholder: isEncrypted == false ? "Not needed for this key" : "Only if the key is encrypted",
+                           secure: true, contentType: .password, field: Field.passphrase, focus: $focus,
+                           hint: "Saved with the key, so you aren't asked each time. Leave empty to be asked when connecting.",
+                           submit: .done) { focus = nil }
+            }
+        }
+        .alert("Couldn't import", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(errorMessage ?? "") }
+        .onAppear {
+            guard !loaded else { return }
+            loaded = true
+            keyText = initialText
+        }
+    }
+
+    /// nil when there's no key to judge.
+    private var isEncrypted: Bool? {
+        looksValid ? OpenSSHKeyInfo.isEncrypted(trimmed) : nil
+    }
+
+    private var keyWell: some View {
+        let problem = !keyText.isEmpty && !looksValid
+        return ZStack(alignment: .topLeading) {
+            TextEditor(text: $keyText)
+                .font(Typeface.mono(12, relativeTo: .footnote))
+                .foregroundStyle(p.text.color)
+                .tint(p.accent.color)
+                .scrollContentBackground(.hidden)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused($focus, equals: .key)
+                .frame(minHeight: 150)
+                .accessibilityLabel("OpenSSH private key")
+            if keyText.isEmpty {
+                Text(verbatim: "-----BEGIN OPENSSH PRIVATE KEY-----\n…\n-----END OPENSSH PRIVATE KEY-----")
+                    .font(Typeface.mono(12, relativeTo: .footnote))
+                    .foregroundStyle(p.textTertiary.color)
+                    .padding(.top, 8)
+                    .padding(.leading, 5)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, Space.s)
+        .padding(.vertical, Space.xs)
+        .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(p.raised.color))
+        .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+            .strokeBorder(problem ? p.error.color : focus == .key ? p.accent.color : p.stroke.color,
+                          lineWidth: problem || focus == .key ? 1.5 : 1))
+    }
+
+    @ViewBuilder private var keyStatus: some View {
+        if keyText.isEmpty {
+            SectionNote("Paste the whole private key file (id_ed25519, not the .pub). It's stored in the Keychain on this device only.")
+        } else if !looksValid {
+            FieldProblem(text: "That isn't an OpenSSH private key. It should start with -----BEGIN OPENSSH PRIVATE KEY-----.")
+        } else {
+            Label {
+                Text(isEncrypted == true ? "OpenSSH private key, encrypted: enter its passphrase below."
+                                         : "OpenSSH private key, not encrypted.")
+            } icon: {
+                Image(systemName: "checkmark.circle.fill")
+            }
+            .font(.footnote)
+            .foregroundStyle(p.live.color)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -174,6 +291,46 @@ struct KeyImportView: View {
             dismiss()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+}
+
+/// Choose one of the imported keys: a field-like menu.
+struct KeyPicker: View {
+    let keys: [StoredKeyInfo]
+    @Binding var keyID: UUID?
+    var problem = false
+    @Environment(\.palette) private var p
+
+    private var chosen: StoredKeyInfo? { keys.first { $0.id == keyID } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            Menu {
+                ForEach(keys) { key in
+                    Button { keyID = key.id } label: {
+                        if key.id == keyID { Label(key.name, systemImage: "checkmark") } else { Text(key.name) }
+                    }
+                }
+                if keys.isEmpty { Text("No keys imported yet") }
+            } label: {
+                HStack {
+                    Image(systemName: "key.horizontal")
+                        .foregroundStyle(p.textSecondary.color)
+                    Text(chosen?.name ?? "Choose a key")
+                        .font(Typeface.mono(15, relativeTo: .body))
+                        .foregroundStyle(chosen == nil ? p.textTertiary.color : p.text.color)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(p.textSecondary.color)
+                }
+                .modifier(FieldWell(focused: false, problem: problem))
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Key: " + (chosen?.name ?? "none chosen"))
+            if problem { FieldProblem(text: "Choose a key, or sign in with a password.") }
         }
     }
 }

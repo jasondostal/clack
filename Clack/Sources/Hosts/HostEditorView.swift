@@ -14,6 +14,7 @@ struct HostEditorView: View {
     @EnvironmentObject private var hosts: HostStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.palette) private var p
 
     @State private var name = ""
     @State private var hostname = ""
@@ -121,7 +122,7 @@ struct HostEditorView: View {
         .canvasBackground()
         .interactiveDismissDisabled(hasChanges)
         .sheet(isPresented: $importingKey) {
-            KeyImportView { imported in
+            KeyImportView(initialText: "") { imported in
                 keys.append(imported)
                 keys.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
                 keyID = imported.id
@@ -143,17 +144,17 @@ struct HostEditorView: View {
     private var addressSection: some View {
         VStack(alignment: .leading, spacing: Space.m) {
             SectionLabel("Address")
-            EditorField(label: "Hostname", text: $hostname, placeholder: "server.example.net",
+            PanelField(label: "Hostname", text: $hostname, placeholder: "server.example.net",
                         mono: true, keyboard: .URL, field: .hostname, focus: $focus,
                         problem: shownProblem(.hostname),
                         note: splitNote, submit: submitLabel(.hostname)) { advance(from: .hostname) }
             VStack(alignment: .leading, spacing: Space.s) {
                 HStack(alignment: .top, spacing: Space.m) {
-                    EditorField(label: "Username", text: $username, placeholder: "root", mono: true,
+                    PanelField(label: "Username", text: $username, placeholder: "root", mono: true,
                                 field: .username, focus: $focus, problem: shownProblem(.username),
                                 showsMessages: false,
                                 submit: submitLabel(.username)) { advance(from: .username) }
-                    EditorField(label: "Port", text: $port, placeholder: "22", mono: true,
+                    PanelField(label: "Port", text: $port, placeholder: "22", mono: true,
                                 keyboard: .numbersAndPunctuation, field: .port, focus: $focus,
                                 problem: shownProblem(.port), showsMessages: false,
                                 submit: submitLabel(.port)) { advance(from: .port) }
@@ -164,7 +165,7 @@ struct HostEditorView: View {
                     if let problem = shownProblem(field) { FieldProblem(text: problem).transition(.opacity) }
                 }
             }
-            EditorField(label: "Name", text: $name,
+            PanelField(label: "Name", text: $name,
                         placeholder: hostname.isEmpty ? "Optional" : hostname.trimmingCharacters(in: .whitespaces),
                         field: .name, focus: $focus, hint: "Shown on the host's card. The hostname if empty.",
                         submit: submitLabel(.name)) { advance(from: .name) }
@@ -184,8 +185,7 @@ struct HostEditorView: View {
     }
 
     private var authSection: some View {
-        let p = Palette.current
-        return VStack(alignment: .leading, spacing: Space.m) {
+        VStack(alignment: .leading, spacing: Space.m) {
             SectionLabel("Sign in with")
             ChoiceTiles(options: [
                 .init(value: false, title: "Password", detail: "Saved on this device, or asked for each time.",
@@ -232,7 +232,7 @@ struct HostEditorView: View {
                         .foregroundStyle(p.textSecondary.color)
                 }
             } else {
-                EditorField(label: "Password", text: $password,
+                PanelField(label: "Password", text: $password,
                             placeholder: hasSavedPassword ? "Saved (type to replace)" : "Optional",
                             secure: true, field: .password, focus: $focus,
                             hint: "Stored in the Keychain on this device only. Leave empty to be asked each time.",
@@ -244,7 +244,7 @@ struct HostEditorView: View {
     private var commandSection: some View {
         VStack(alignment: .leading, spacing: Space.m) {
             SectionLabel("On connect")
-            EditorField(label: "Startup command", text: $startupCommand, placeholder: "tmux new -A -s main",
+            PanelField(label: "Startup command", text: $startupCommand, placeholder: "tmux new -A -s main",
                         mono: true, field: .command, focus: $focus,
                         hint: "Runs instead of the login shell. Leave empty for a shell.",
                         submit: .done) { focus = nil }
@@ -353,77 +353,6 @@ struct HostEditorView: View {
             dismiss()
         } catch {
             errorMessage = error.localizedDescription
-        }
-    }
-}
-
-/// A labelled field in a well, with its problem or hint underneath.
-private struct EditorField: View {
-    let label: String
-    @Binding var text: String
-    var placeholder: String
-    var mono = false
-    var secure = false
-    var keyboard: UIKeyboardType = .default
-    let field: HostEditorView.Field
-    var focus: FocusState<HostEditorView.Field?>.Binding
-    var problem: String? = nil
-    var hint: String? = nil
-    var note: String? = nil
-    /// False: the caller shows the problem (a field sharing a row).
-    var showsMessages = true
-    var submit: SubmitLabel = .next
-    let onSubmit: () -> Void
-
-    var body: some View {
-        let p = Palette.current
-        let focused = focus.wrappedValue == field
-        VStack(alignment: .leading, spacing: Space.s) {
-            Text(label)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(problem != nil ? p.error.color : p.textSecondary.color)
-                .accessibilityHidden(true)
-            input
-                .font(mono ? Typeface.mono(16, relativeTo: .body) : .body)
-                .foregroundStyle(p.text.color)
-                .tint(p.accent.color)
-                .keyboardType(keyboard)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(submit)
-                .onSubmit(onSubmit)
-                .focused(focus, equals: field)
-                .modifier(FieldWell(focused: focused, problem: problem != nil))
-                .accessibilityLabel(label)
-                .accessibilityHint(problem ?? hint ?? "")
-            if !showsMessages {
-                EmptyView()
-            } else if let problem {
-                FieldProblem(text: problem)
-                    .transition(.opacity)
-            } else if let note {
-                Label(note, systemImage: "arrow.triangle.branch")
-                    .font(.footnote)
-                    .foregroundStyle(p.accent.color)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .transition(.opacity)
-            } else if let hint {
-                Text(hint)
-                    .font(.footnote)
-                    .foregroundStyle(p.textSecondary.color)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .id(field)
-    }
-
-    @ViewBuilder private var input: some View {
-        let prompt = Text(placeholder).foregroundStyle(Palette.current.textTertiary.color)
-        if secure {
-            SecureField(label, text: $text, prompt: prompt)
-                .textContentType(.password)
-        } else {
-            TextField(label, text: $text, prompt: prompt)
         }
     }
 }

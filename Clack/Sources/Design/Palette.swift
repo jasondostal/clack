@@ -72,6 +72,8 @@ struct Palette: Equatable {
     let modifierCap: RGB
     let modifierLip: RGB
     let capLegend: RGB
+    /// The terminal's colours (and the session bar's background).
+    let terminal: TerminalScheme
 
     static let graphite = Palette(
         name: "a",
@@ -81,7 +83,8 @@ struct Palette: Equatable {
         live: RGB(0x5BD08F), stalled: RGB(0xEED34C), error: RGB(0xFF5C93),
         plate: RGB(0x161412), well: RGB(0x0E0D0C),
         cap: RGB(0x3A3632), capHighlight: RGB(0x5E5852), capLip: RGB(0x26231F),
-        modifierCap: RGB(0x2A2724), modifierLip: RGB(0x1D1A18), capLegend: RGB(0xF2EEE8))
+        modifierCap: RGB(0x2A2724), modifierLip: RGB(0x1D1A18), capLegend: RGB(0xF2EEE8),
+        terminal: .graphite)
 
     static let slate = Palette(
         name: "b",
@@ -91,7 +94,8 @@ struct Palette: Equatable {
         live: RGB(0x4FD18B), stalled: RGB(0xF2B84B), error: RGB(0xFF6B6B),
         plate: RGB(0x111820), well: RGB(0x0A0E13),
         cap: RGB(0x2F3B4A), capHighlight: RGB(0x50627A), capLip: RGB(0x1D2631),
-        modifierCap: RGB(0x222C38), modifierLip: RGB(0x161E27), capLegend: RGB(0xEAF1F7))
+        modifierCap: RGB(0x222C38), modifierLip: RGB(0x161E27), capLegend: RGB(0xEAF1F7),
+        terminal: .slate)
 
     static let all = [graphite, slate]
 
@@ -108,10 +112,13 @@ struct Palette: Equatable {
         }
     }
 
-    /// The user's theme (Settings), or `-palette a|b` for one run; Graphite if unset.
-    /// Read on every use, so a change shows as soon as views are rebuilt (the app
-    /// root rebuilds itself when the setting changes).
-    static var current: Palette { named(UserDefaults.standard.string(forKey: AppSettings.paletteKey)) }
+    /// The theme picked last (set by `ThemeStore`); before that, the saved setting,
+    /// or `-palette a|b` for one run; Graphite if unset.
+    nonisolated(unsafe) static var selected: Palette?
+
+    /// The user's theme, for UIKit views built inside a session. SwiftUI views read
+    /// `@Environment(\.palette)` instead, so a theme change redraws them in place.
+    static var current: Palette { selected ?? named(UserDefaults.standard.string(forKey: AppSettings.paletteKey)) }
 
     /// Pairs of (text, background) that carry body text somewhere in the app, with
     /// the minimum contrast each must meet (WCAG AA: 4.5 body text, 3 large text and
@@ -128,14 +135,24 @@ struct Palette: Equatable {
             pairs.append(("error/\(bgName)", error, bg, 4.5))
         }
         pairs.append(("onAccent/accent", onAccent, accent, 4.5))
+        // The changed-host-key banner: dark legend on the error colour.
+        pairs.append(("canvas/error (key changed banner)", canvas, error, 4.5))
+        // The safe keycap ("Don't connect"): canvas legend on a text-coloured cap.
+        pairs.append(("canvas/text (safe keycap)", canvas, text, 4.5))
         pairs.append(("legend/cap", capLegend, cap, 4.5))
         pairs.append(("legend/modifierCap", capLegend, modifierCap, 4.5))
         pairs.append(("accent/modifierCap (esc legend)", accent, modifierCap, 4.5))
         pairs.append(("onAccent/accent (latched ctrl)", onAccent, accent, 4.5))
-        // Session bar status glyphs sit on black (the terminal background).
-        pairs.append(("live/black", live, RGB(0x000000), 3))
-        pairs.append(("stalled/black", stalled, RGB(0x000000), 3))
-        pairs.append(("error/black", error, RGB(0x000000), 3))
+        // The session bar sits on the terminal background: status glyphs, the title,
+        // the prediction bolt (accent when covering).
+        let screen = terminal.background
+        pairs.append(("live/terminal", live, screen, 3))
+        pairs.append(("stalled/terminal", stalled, screen, 3))
+        pairs.append(("error/terminal", error, screen, 3))
+        pairs.append(("accent/terminal", accent, screen, 3))
+        pairs.append(("text/terminal", text, screen, 4.5))
+        pairs.append(("textSecondary/terminal", textSecondary, screen, 4.5))
+        pairs.append(("textTertiary/terminal", textTertiary, screen, 3))
         return pairs.map { (name: $0.0, fg: $0.1, bg: $0.2, minimum: $0.3) }
     }
 }

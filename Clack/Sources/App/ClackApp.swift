@@ -6,7 +6,7 @@ import UIKit
 struct ClackApp: App {
     @StateObject private var hosts = HostStore()
     @StateObject private var activity = HostActivityStore()
-    @AppStorage(AppSettings.paletteKey) private var paletteName = Palette.graphite.name
+    @StateObject private var theme = ThemeStore()
 
     init() {
         #if DEBUG
@@ -20,14 +20,15 @@ struct ClackApp: App {
 
     var body: some Scene {
         WindowGroup {
-            // Colours are read from Palette.current when views are built, so a theme
-            // change rebuilds the whole tree (which also closes the Settings panel).
+            // Views read the palette from the environment, so a theme change redraws
+            // them in place (Settings stays open).
             RootView()
-                .id(Palette.named(paletteName).name)
                 .environmentObject(hosts)
                 .environmentObject(activity)
+                .environmentObject(theme)
+                .environment(\.palette, theme.palette)
                 .preferredColorScheme(.dark)
-                .tint(Palette.named(paletteName).accent.color)
+                .tint(theme.palette.accent.color)
         }
     }
 }
@@ -73,9 +74,9 @@ struct RootView: View {
             }
         } else if let quick = LaunchOptions.quickConnect {
             panel = .quickConnect(prefill: LaunchOptions.isFlag(quick) ? "" : quick)
-        } else if LaunchOptions.knownHosts {
+        } else if LaunchOptions.knownHosts || LaunchOptions.forgetHost != nil {
             panel = .knownHosts
-        } else if LaunchOptions.keys {
+        } else if LaunchOptions.keys || LaunchOptions.keyImport != nil || LaunchOptions.keyDelete != nil {
             panel = .keys
         } else if LaunchOptions.settings {
             panel = .settings

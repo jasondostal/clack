@@ -42,7 +42,7 @@ import Foundation
 ///     -debugKeys YES              open the keys screen
 ///     -debugSaveOffer user@host[:port]
 ///                                 show the "save this host?" offer on the hosts list
-///     -debugFontSize <points>     terminal font size (default 13)
+///     -debugFontSize <points>     terminal font size for this run (not saved)
 ///     -debugKeyPress <legend>     hold that accessory key down (esc, ctrl, |, left …)
 ///     -debugCtrl oneShot|locked   start with sticky ctrl latched
 ///     -debugStripOffset <keys>    scroll the symbol strip this many keys in
@@ -57,6 +57,25 @@ import Foundation
 ///     -debugSettings YES          open the settings screen
 ///     -debugMoshDelay <ms>        mosh sessions add this one-way delay in each
 ///                                 direction on our side (a slow link to a near server)
+///     -debugSelectTheme a|b       with -debugSettings: pick that theme ~1 s after
+///                                 opening (the theme changes in place)
+///     -debugReorder YES           hosts list in reorder mode (drag handles)
+///     -debugSampleKeys YES        add example keys (placeholder text, not real keys)
+///                                 unless they're there; build box and pi use one
+///     -debugKeyImport YES|bad|filled
+///                                 open the key import panel (from Keys): empty,
+///                                 with text that isn't a key, or with a sample key
+///     -debugKeyDelete <name>      Keys: ask to delete that key (the warning)
+///     -debugForgetHost <hostname> Known hosts: ask to forget that host's key
+///     -debugPaste <text>          session: paste this as if from the clipboard
+///                                 ("\n" = newline; several lines ask first)
+///     -debugLink <url>            session: as if that link were tapped
+///     -debugPinchReadout YES      session: show the text size readout as if pinching
+///     -debugPinchTo <points>      session: change the text size ~1 s in, the way a
+///                                 pinch does (saved, resize sent to the transport)
+///     -debugKeyRow classic        the phase-1 key row (hide key in the row, 40 pt keys)
+///     -debugHostKeyConfirm YES    changed host key card: already at the second step
+///     -debugHideKeyboard YES      session: hide the keyboard ~2.5 s in
 enum LaunchOptions {
     private static var defaults: UserDefaults { .standard }
 
@@ -83,9 +102,9 @@ enum LaunchOptions {
     static var knownHosts: Bool { defaults.bool(forKey: "debugKnownHosts") }
     static var keys: Bool { defaults.bool(forKey: "debugKeys") }
     static var saveOffer: String? { defaults.string(forKey: "debugSaveOffer") }
-    static var fontSize: CGFloat {
+    static var debugFontSize: CGFloat? {
         let value = defaults.double(forKey: "debugFontSize")
-        return value > 0 ? CGFloat(value) : 13
+        return value > 0 ? CGFloat(value) : nil
     }
     static var moshDelay: Int { max(0, defaults.integer(forKey: "debugMoshDelay")) }
     static var debugKeyPress: String? { defaults.string(forKey: "debugKeyPress") }
@@ -97,6 +116,24 @@ enum LaunchOptions {
     static var editorSave: Bool { defaults.bool(forKey: "debugEditorSave") }
     static var connectHold: String? { defaults.string(forKey: "debugConnectHold") }
     static var settings: Bool { defaults.bool(forKey: "debugSettings") }
+    static var selectTheme: String? { defaults.string(forKey: "debugSelectTheme") }
+    static var reorder: Bool { defaults.bool(forKey: "debugReorder") }
+    static var sampleKeys: Bool { defaults.bool(forKey: "debugSampleKeys") }
+    static var keyImport: String? { defaults.string(forKey: "debugKeyImport") }
+    static var keyDelete: String? { defaults.string(forKey: "debugKeyDelete") }
+    static var forgetHost: String? { defaults.string(forKey: "debugForgetHost") }
+    static var paste: String? {
+        defaults.string(forKey: "debugPaste").map { $0.replacingOccurrences(of: "\\n", with: "\n") }
+    }
+    static var link: String? { defaults.string(forKey: "debugLink") }
+    static var pinchReadout: Bool { defaults.bool(forKey: "debugPinchReadout") }
+    static var pinchTo: CGFloat? {
+        let value = defaults.double(forKey: "debugPinchTo")
+        return value > 0 ? CGFloat(value) : nil
+    }
+    static var keyRow: String? { defaults.string(forKey: "debugKeyRow") }
+    static var hostKeyConfirm: Bool { defaults.bool(forKey: "debugHostKeyConfirm") }
+    static var hideKeyboard: Bool { defaults.bool(forKey: "debugHideKeyboard") }
     static var typeInterval: Double? {
         let ms = defaults.double(forKey: "debugTypeInterval")
         return ms > 0 ? ms / 1000 : nil
@@ -113,7 +150,6 @@ enum LaunchOptions {
     static var autoTrustNew: Bool { false }
     static var typeOnStart: Data? { nil }
     static var typeInterval: Double? { nil }
-    static var fontSize: CGFloat { 13 }
     static var moshDelay: Int { 0 }
     static var connectHold: String? { nil }
     #endif
