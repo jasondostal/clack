@@ -127,9 +127,25 @@ struct PTYScrapeLauncher: MoshServerLauncher {
     }
 }
 
+/// Runs the command without a terminal through ClackSSH's exec API: clean stdout, and
+/// the address the TCP connection really reached (no scraping of $SSH_CONNECTION).
+/// mosh-server then starts at its default size and the client's first resize fixes it.
+struct ExecLauncher: MoshServerLauncher {
+    func launch(_ request: MoshLaunchRequest) async throws -> MoshLaunchReply {
+        let result = try await SSHCommand.run(
+            host: request.host, credential: request.credential,
+            knownHostKey: request.knownHostKey, validateHostKey: request.validateHostKey,
+            command: request.command, timeout: request.timeout
+        )
+        let text = String(decoding: result.stdout, as: UTF8.self)
+            + "\n" + String(decoding: result.stderr, as: UTF8.self)
+        return MoshLaunchReply(output: text, sshServerAddress: result.remoteAddress)
+    }
+}
+
 enum MoshBootstrap {
     /// The launcher `run` uses unless told otherwise.
-    static let launcher: MoshServerLauncher = PTYScrapeLauncher()
+    static let launcher: MoshServerLauncher = ExecLauncher()
 
     /// The command line run over SSH (by the remote login shell).
     static func command(options: MoshServerOptions, startupCommand: String?) -> String {
