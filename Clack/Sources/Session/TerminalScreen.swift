@@ -8,6 +8,7 @@ struct TerminalScreen: View {
     /// The session's terminal view and its controls (kept while the session is open).
     let terminal: TerminalHost
     /// The terminal's handle (paste, links, the pinch readout, keyboard): `terminal.controls`.
+    /// Find and remote copy are `terminal.find` and `terminal.remoteCopy`.
     @ObservedObject var controls: TerminalControls
     /// Shown in the bar: "ssh", "mosh", "demo".
     var carrierLabel: String?
@@ -73,7 +74,10 @@ struct TerminalScreen: View {
                     .overlay(alignment: .top) { linkBanner }
                     .overlay(alignment: .top) { reconnectingBanner }
                     .overlay(alignment: .top) { sizeReadout }
+                    .overlay(alignment: .top) { RemoteCopyToastView(controller: terminal.remoteCopy) }
                     .overlay { overlay }
+                // Find (Find/FindBar.swift): where the key row was, while open.
+                FindBarSlot(find: terminal.find, isMosh: carrierLabel == "mosh")
             }
             .ignoresSafeArea(.container, edges: inEars ? .top : [])
         }
@@ -82,19 +86,16 @@ struct TerminalScreen: View {
         .persistentSystemOverlays(.hidden)
         .animation(Motion.animation(reduceMotion: reduceMotion), value: session.state)
         .confirmationPanel($confirmation)
+        .linkCard($controls.pendingLink) { [remoteCopy = terminal.remoteCopy] _ in remoteCopy.linkCopied() }
         .snippetPanel(snippetPicker, controls: controls, session: session)
+        .findDebugState(terminal.find, session: session)
         .onReceive(controls.$pendingPaste) { text in
             guard let text else { return }
             confirmation = pasteConfirmation(text)
         }
-        .onReceive(controls.$pendingLink) { url in
-            guard let url else { return }
-            confirmation = linkConfirmation(url)
-        }
         .onChange(of: confirmation?.id) { _, id in
             if id == nil {
                 controls.pendingPaste = nil
-                controls.pendingLink = nil
             }
         }
     }
@@ -113,17 +114,6 @@ struct TerminalScreen: View {
             detailLineLimit: 1,
             confirmTitle: "Paste", confirmSymbol: "doc.on.clipboard",
             confirm: { [controls] in controls.sendPaste(text) })
-    }
-
-    private func linkConfirmation(_ url: URL) -> ConfirmationRequest {
-        let isMail = url.scheme?.lowercased() == "mailto"
-        return ConfirmationRequest(
-            title: isMail ? "Write an email?" : "Open this link?",
-            message: isMail ? "Opens your mail app." : "Opens in your browser. Check the address: anything printed in a terminal can be a link.",
-            detailCaption: isMail ? "Address" : (url.host ?? "Link"),
-            detail: [url.absoluteString],
-            confirmTitle: isMail ? "Write" : "Open", confirmSymbol: isMail ? "envelope" : "safari",
-            confirm: { UIApplication.shared.open(url) })
     }
 
     /// "15 pt · 80 × 24" while pinching, then gone.

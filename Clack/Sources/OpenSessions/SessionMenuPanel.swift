@@ -43,6 +43,8 @@ struct SessionMenuOverlay: View {
     let files: (() -> Void)?
     /// nil: this session's host has no port forwards running.
     var forwards: (() -> Void)? = nil
+    /// Find in this session's scrollback (Find/).
+    var find: (() -> Void)? = nil
     let end: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -58,7 +60,7 @@ struct SessionMenuOverlay: View {
                         .accessibilityHidden(true)
                         .transition(.opacity)
                     SessionMenuPanel(menu: menu, manager: manager, current: current, files: files,
-                                     forwards: forwards, end: end,
+                                     forwards: forwards, find: find, end: end,
                                      compact: compact,
                                      listHeight: min(340, max(112, geometry.size.height - (compact ? 150 : 300))))
                         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
@@ -76,6 +78,7 @@ private struct SessionMenuPanel: View {
     let current: SessionController
     let files: (() -> Void)?
     var forwards: (() -> Void)? = nil
+    var find: (() -> Void)? = nil
     let end: () -> Void
     /// Landscape: the actions in one row, so the list keeps its room.
     var compact = false
@@ -164,6 +167,16 @@ private struct SessionMenuPanel: View {
         .accessibilityHint("Browses the files on \(current.title)")
     }
 
+    @ViewBuilder private var findButton: some View {
+        if let find {
+            Button(action: find) {
+                Label("Find", systemImage: "magnifyingglass").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+            .accessibilityHint("Finds text in this session's scrollback")
+        }
+    }
+
     /// Shown only while this host's port forwards are running.
     @ViewBuilder private var forwardsButton: some View {
         if let forwards {
@@ -206,10 +219,10 @@ private struct SessionMenuPanel: View {
                     .accessibilityLabel("This session, \(current.title)")
             }
             if compact && !typeSize.isAccessibilitySize {
-                HStack(spacing: Space.s) { filesButton; forwardsButton; newSessionButton; endButton }
+                HStack(spacing: Space.s) { findButton; filesButton; forwardsButton; newSessionButton; endButton }
             } else {
-                AdaptiveStack(spacing: Space.s) { filesButton; newSessionButton }
-                forwardsButton
+                AdaptiveStack(spacing: Space.s) { findButton; filesButton }
+                AdaptiveStack(spacing: Space.s) { newSessionButton; forwardsButton }
                 endButton
             }
             if isFull {

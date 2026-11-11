@@ -48,28 +48,18 @@ enum LinkDetector {
         return url
     }
 
-    /// The URL printed across `column` of a row, given each cell's text ("" for the
-    /// second half of a wide character, " " for blank).
+    /// The web or mail URL printed across `column` of a row, given each cell's text (""
+    /// for the second half of a wide character, " " for blank). The terminal itself
+    /// looks along wrapped lines (`LinkScanner.link(in:row:column:)`) and offers other
+    /// schemes for copying; this is the one-row form.
     static func url(inCells cells: [String], at column: Int) -> URL? {
         guard column >= 0, column < cells.count else { return nil }
-        var text = ""
-        var offsets: [Int] = []
-        for cell in cells {
-            offsets.append(text.utf16.count)
-            text += cell
+        let snapshot = cells.enumerated().map { index, text in
+            TerminalCellSnapshot(text: text, width: text.isEmpty ? 0 : (index + 1 < cells.count && cells[index + 1].isEmpty ? 2 : 1),
+                                 attribute: Attribute.empty)
         }
-        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
-        let target = offsets[column]
-        let range = NSRange(text.startIndex..., in: text)
-        for match in detector.matches(in: text, options: [], range: range) {
-            guard NSLocationInRange(target, match.range), let url = match.url else { continue }
-            // Only what is actually printed: the detector turns "example.com" into
-            // http://example.com; take the printed text and require a scheme in it.
-            let printed = (text as NSString).substring(with: match.range)
-            guard printed.contains("://") || printed.lowercased().hasPrefix("mailto:") else { continue }
-            return openableURL(url.absoluteString)
-        }
-        return nil
+        let line = FindLine(rows: [FindRowText(row: 0, isWrapped: false, cells: snapshot)])
+        return LinkScanner.link(in: line, row: 0, column: column).flatMap(openableURL)
     }
 }
 
@@ -88,8 +78,8 @@ final class TerminalControls: ObservableObject {
 
     /// Multi-line text waiting for "Paste".
     @Published var pendingPaste: String?
-    /// A tapped link waiting for "Open".
-    @Published var pendingLink: URL?
+    /// A tapped link waiting on the link card (Open, Copy).
+    @Published var pendingLink: TerminalLink?
     /// Shown while pinching (and a moment after).
     @Published private(set) var readout: FontReadout?
     @Published private(set) var keyboardShown = false
@@ -99,6 +89,8 @@ final class TerminalControls: ObservableObject {
     /// A panel over the terminal (the session menu) put the keyboard away and means to
     /// bring it back: leaving the session meanwhile counts it as up.
     var keyboardLent = false
+    /// The session's find bar (it borrows the keyboard while open).
+    weak var find: FindController?
     private var readoutHide: DispatchWorkItem?
     private var observers: [NSObjectProtocol] = []
 
@@ -143,9 +135,11 @@ final class TerminalControls: ObservableObject {
 
     // MARK: Links
 
-    func requestOpen(_ url: URL) {
+    /// Shows the link card for `link`, unless a card is already up (SwiftTerm reports a
+    /// tapped OSC 8 link first; the printed text under it then waits its turn and is dropped).
+    func requestOpen(_ link: TerminalLink) {
         guard pendingLink == nil, pendingPaste == nil else { return }
-        pendingLink = url
+        pendingLink = link
     }
 
     // MARK: Text size
@@ -162,6 +156,10 @@ final class TerminalControls: ObservableObject {
     // MARK: Keyboard
 
     func toggleKeyboard() {
+        if let find, find.isOpen {
+            find.toggleFieldFocus()
+            return
+        }
         guard let view else { return }
         if view.isFirstResponder { _ = view.resignFirstResponder() } else { _ = view.becomeFirstResponder() }
     }

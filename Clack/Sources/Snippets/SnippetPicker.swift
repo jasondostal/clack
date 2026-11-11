@@ -34,7 +34,8 @@ final class SnippetPicker: ObservableObject {
     func open() {
         guard !isOpen else { return }
         let view = controls?.view
-        keyboardWasUp = view?.isFirstResponder ?? false
+        // An open find bar closes first; the keyboard it borrowed counts as the terminal's.
+        keyboardWasUp = (view?.isFirstResponder ?? false) || (controls?.closeFindForPanel() ?? false)
         // The panel gets the room the keyboard took; typing goes nowhere meanwhile.
         if keyboardWasUp { _ = view?.resignFirstResponder() }
         query = ""

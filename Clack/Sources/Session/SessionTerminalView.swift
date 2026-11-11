@@ -17,6 +17,14 @@ final class SessionTerminalView: TerminalView {
     /// Multi-line text from the terminal's own Paste (edit menu, hardware cmd-V):
     /// handed over to be confirmed instead of being sent at once.
     var onMultilinePaste: ((String) -> Void)?
+    /// Set while the find bar has the keyboard: the terminal doesn't take it back (a tap,
+    /// the session coming back on screen) until the bar closes.
+    var keyboardHeld = false
+
+    override func becomeFirstResponder() -> Bool {
+        guard !keyboardHeld else { return false }
+        return super.becomeFirstResponder()
+    }
 
     override func paste(_ sender: Any?) {
         if let onMultilinePaste, let text = UIPasteboard.general.string, PasteGuard.needsConfirmation(text) {
