@@ -93,6 +93,9 @@ final class TerminalControls: ObservableObject {
     /// Shown while pinching (and a moment after).
     @Published private(set) var readout: FontReadout?
     @Published private(set) var keyboardShown = false
+    /// The working directory the shell last reported (OSC 7), as reported: Files
+    /// starts there.
+    var workingDirectory: String?
     private var readoutHide: DispatchWorkItem?
     private var observers: [NSObjectProtocol] = []
 

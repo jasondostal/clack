@@ -15,6 +15,9 @@ struct TerminalScreen: View {
     var inputEnabled = true
     /// The buttons of the card shown when a suspended session can't be resumed.
     var resumeActions: ResumeActions? = nil
+    /// Opens Files for this session, given the terminal's working directory (OSC 7).
+    /// nil: no Files key.
+    var onFiles: ((_ workingDirectory: String?) -> Void)? = nil
     var onClose: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -194,6 +197,13 @@ struct TerminalScreen: View {
         }
     }
 
+    /// Files for this host, over its own connection (see SessionFiles).
+    @ViewBuilder private var filesButton: some View {
+        if let onFiles {
+            FilesKey(title: session.title) { onFiles(controls.workingDirectory) }
+        }
+    }
+
     @ViewBuilder private var carrierBadge: some View {
         if let carrierLabel {
             CarrierBadge(label: carrierLabel)
@@ -237,6 +247,7 @@ struct TerminalScreen: View {
     private var bar: some View {
         HStack(spacing: Space.s) {
             closeButton
+            filesButton
             healthGlyph
             titleText
             carrierBadge
@@ -265,11 +276,17 @@ struct TerminalScreen: View {
             // the landscape bar still say which carrier).
             HStack(spacing: 6) {
                 closeButton
+                filesButton
                 healthGlyph
-                if hideKeyInRow {
-                    carrierBadge
-                } else {
-                    titleText.accessibilityLabel(session.title + (carrierLabel.map { ", over " + $0 } ?? ""))
+                // With the Files key here too, what follows the glyph shows only if it
+                // fits whole (the right ear is full of keys).
+                ViewThatFits(in: .horizontal) {
+                    if hideKeyInRow {
+                        carrierBadge
+                    } else {
+                        titleText.accessibilityLabel(session.title + (carrierLabel.map { ", over " + $0 } ?? ""))
+                    }
+                    if onFiles != nil { Color.clear.frame(width: 0, height: 0) }
                 }
                 Spacer(minLength: 0)
             }

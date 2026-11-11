@@ -70,9 +70,11 @@ final class SessionController: ObservableObject {
     let progress: ConnectProgress
     /// Looks after mosh sessions across suspension (SSH and the demo aren't attached).
     let resume: ResumeCoordinator
+    let target: SessionTarget
     private let connector: HostConnector?
 
     init(target: SessionTarget, carriers: CarrierConnectors = .live, resume: ResumeCoordinator? = nil) {
+        self.target = target
         let hostKeyPrompter = HostKeyPrompter()
         let credentialPrompter = CredentialPrompter()
         let progress = ConnectProgress()
@@ -118,6 +120,14 @@ final class SessionController: ObservableObject {
         return ResumeActions(retry: { resume.retry(session) },
                              startFresh: { resume.startFresh(session) },
                              keepForLater: { resume.keepForLater(session) })
+    }
+
+    /// Files for this session's host, starting in the terminal's working directory
+    /// (an OSC 7 report) when there is one, with the secret typed for this session.
+    func filesPanel(workingDirectory: String?) -> SessionFilesPanel {
+        SessionFilesPanel(target: SessionFiles.target(for: target),
+                          handoff: SessionFiles.handoff(for: target, typedSecret: connector?.typedSecret,
+                                                        workingDirectory: workingDirectory))
     }
 
     func close() {
@@ -256,7 +266,8 @@ struct SessionView: View {
                        progress: controller.progress,
                        carrierLabel: target.carrierLabel,
                        endpoint: target.endpoint,
-                       resumeActions: controller.resumeActions) {
+                       resumeActions: controller.resumeActions,
+                       files: { [controller] in controller.filesPanel(workingDirectory: $0) }) {
             let didRun = controller.session.hasRun
             controller.close()
             onClose(didRun)
@@ -276,13 +287,43 @@ private struct SessionContent: View {
     let carrierLabel: String
     let endpoint: String?
     let resumeActions: ResumeActions
+    /// Builds the Files panel for the terminal's working directory.
+    let files: (_ workingDirectory: String?) -> SessionFilesPanel
     let close: () -> Void
+
+    /// Files, open over the terminal (which keeps running underneath).
+    @State private var filesPanel: SessionFilesPanel?
+    @State private var debugFilesClosed = false
+    @Environment(\.palette) private var p
+
+    /// -debugSessionFiles <url>: stands in for the terminal's OSC 7 report.
+    private static var debugWorkingDirectory: String? {
+        #if DEBUG
+        if let flag = LaunchOptions.sessionFiles, !LaunchOptions.isFlag(flag) { return flag }
+        #endif
+        return nil
+    }
 
     var body: some View {
         TerminalScreen(session: session, carrierLabel: carrierLabel, endpoint: endpoint, progress: progress,
                        inputEnabled: hostKeyPrompter.request == nil && credentialPrompter.request == nil,
                        resumeActions: resumeActions,
+                       onFiles: SessionFiles.isOffered(state: session.state)
+                           ? { filesPanel = files(Self.debugWorkingDirectory ?? $0) } : nil,
                        onClose: close)
+            .sheet(item: $filesPanel) { panel in
+                FileBrowserView(target: panel.target, handoff: panel.handoff)
+                    .environment(\.palette, p)
+                    .presentationBackground(p.canvas.color)
+            }
+            #if DEBUG
+            .onChange(of: filesPanel?.id) { _, id in
+                // -debugSessionFilesClose <s>: close Files again, back to the terminal.
+                guard id != nil, !debugFilesClosed, let after = LaunchOptions.sessionFilesCloseAfter else { return }
+                debugFilesClosed = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + after) { filesPanel = nil }
+            }
+            #endif
             .overlay {
                 if let request = hostKeyPrompter.request {
                     HostKeyPromptView(request: request) { hostKeyPrompter.answer($0) }
