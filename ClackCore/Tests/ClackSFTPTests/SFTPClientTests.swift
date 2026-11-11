@@ -59,10 +59,17 @@ final class SFTPClientTests: XCTestCase {
     func testDownloadIsPipelinedWithABoundedWindow() async throws {
         let content = random(1_000_000 + 123)
         let server = FakeSFTPServer(files: ["/f": content])
+        // Replies wait until the client has the whole window out, so the peak is exact.
+        server.withState { $0.holdAfterTransferRequests = 0 }
         let sftp = try await client(server, chunk: 32 * 1024, window: 8)
         let local = try temp().appendingPathComponent("f")
         let seen = ProgressLog()
-        let count = try await sftp.download("/f", to: local) { seen.add($0) }
+        let transfer = Task { try await sftp.download("/f", to: local) { seen.add($0) } }
+        try await waitUntil("the window is full") { sftp.outstanding == 8 }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(sftp.outstanding, 8, "no more than the window while nothing comes back")
+        server.release()
+        let count = try await transfer.value
         XCTAssertEqual(count, UInt64(content.count))
         XCTAssertEqual(try Data(contentsOf: local), content)
         XCTAssertEqual(sftp.peakOutstanding, 8, "the window filled but never overflowed")
@@ -99,11 +106,17 @@ final class SFTPClientTests: XCTestCase {
     func testUploadIsPipelinedAndExact() async throws {
         let content = random(777_777)
         let server = FakeSFTPServer()
+        server.withState { $0.holdAfterTransferRequests = 0 }
         let sftp = try await client(server, chunk: 16 * 1024, window: 5)
         let local = try temp().appendingPathComponent("up")
         try content.write(to: local)
         let seen = ProgressLog()
-        let count = try await sftp.upload(from: local, to: "/home/me/up", progress: { seen.add($0) })
+        let transfer = Task { try await sftp.upload(from: local, to: "/home/me/up", progress: { seen.add($0) }) }
+        try await waitUntil("the window is full") { sftp.outstanding == 5 }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(sftp.outstanding, 5)
+        server.release()
+        let count = try await transfer.value
         XCTAssertEqual(count, UInt64(content.count))
         XCTAssertEqual(server.file("/home/me/up"), content)
         XCTAssertEqual(sftp.peakOutstanding, 5)
