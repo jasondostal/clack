@@ -3,9 +3,9 @@ import ClackTransport
 import XCTest
 @testable import ClackMosh
 
-/// Measures what holding a single host state costs: keystroke-to-echo latency while
-/// typing, and how many server diffs had to be skipped because they were based on an
-/// older state than the one SwiftTerm shows.
+/// Keystroke-to-echo latency while typing on the LAN, and how many server diffs had to
+/// be skipped because they were based on a state we no longer hold. (Loss, reordering
+/// and slow links: MoshLiveTests and HostScreensTests.)
 final class MoshLatencyTests: XCTestCase {
     func testTypingEchoLatency() async throws {
         let server = try MoshTestServer.fromEnvironment()

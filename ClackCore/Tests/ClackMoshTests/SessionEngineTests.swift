@@ -202,7 +202,7 @@ final class SessionEngineTests: XCTestCase {
         session.queueKeystrokes(paste)
         let datagrams = session.tick(now: 1)
         XCTAssertGreaterThan(datagrams.count, 1)
-        XCTAssertTrue(datagrams.allSatisfy { $0.count <= MoshSession.datagramBudget })
+        XCTAssertTrue(datagrams.allSatisfy { $0.count <= session.datagramBudget })
         let decoded = try server.read(datagrams)
         XCTAssertEqual(decoded.count, 1)
         XCTAssertEqual(try UserMessage.decode(decoded[0].instruction.diff), [.keystroke(paste)])

@@ -28,11 +28,10 @@
 // ACKED whenever that diff is under 1000 bytes and at most 100 bytes longer (a
 // "prospective resend", so a lost frame does not matter).
 //
-// We keep exactly ONE host state (the one SwiftTerm is showing), so we can only apply
-// diffs whose old_num is our current state. A real mosh client keeps every state
-// since throwaway_num. Correctness is unaffected (we never ack a state we did not
-// apply, so the server falls back to our acked state once its optimistic guesses
-// expire, i.e. after its RTO + 100 ms), but every skipped diff costs latency.
+// Which old_num values we can apply is decided by the caller (`holds`): HostScreens
+// keeps every state received from the server's throwaway_num on (see HostScreens.swift). We never ack a state we did not apply, so a
+// diff we cannot apply only costs latency: the server falls back to our acked state
+// once its optimistic guesses expire (its RTO + 100 ms), or sooner after a re-ack.
 //
 // Because of the prospective resends above, how fast we ack decides how often we
 // skip. With the reference client's 100 ms delayed ack we skipped about half of all
@@ -42,7 +41,10 @@
 // screen stalled ~3 s. So we deviate: every newly applied host state, empty or not,
 // is acked at once, and a diff based on a state OLDER than ours (our ack was lost)
 // triggers an immediate re-ack. Cost: one small upstream datagram per received frame
-// (the server sends at most ~50 frames/s). Skips now only follow real loss/reordering.
+// (the server sends at most ~50 frames/s). On a LAN, skips then only follow real
+// loss/reordering; on a slow link the server's frames still race our acks (a frame
+// sent within ~1 RTT of the previous one is based on our previous state), which is
+// what holding older states absorbs.
 //
 // Sender timing (what makes a well-behaved peer):
 //   send interval = ceil(SRTT / 2) clamped to [20, 250] ms (about two frames per RTT)
@@ -56,8 +58,12 @@
 //   unacked states fall back to the newest acked one. Retransmit at the frame rate
 //   only while the peer was heard within the last 10 s; otherwise wait for timeouts.
 //   Keep at most 32 sent states.
+// Datagram size: the whole datagram must fit a 1280-octet path MTU minus the IP and
+// UDP headers: 20 + 8 for IPv4, and for IPv6 a deliberately pessimistic 40 + 16
+// (two minimum extension headers) + 8. If a send fails with EMSGSIZE, drop to 500.
 // Shutdown: send new_num = 2^64-1 until the peer acks it, giving up after 16 tries or
-//   10 s. When the peer sends state 2^64-1, ack it once and stop.
+//   10 s. When the peer sends state 2^64-1, ack it once and stop. (MoshClient bounds
+//   this much tighter; see there.)
 // Roaming: the client switches to a new local port when no round trip has succeeded
 //   for 10 s (and it has not switched in the last 10 s). The server follows the
 //   source address of any authentic, in-sequence datagram, so the client's packet
@@ -83,14 +89,33 @@ final class MoshSession {
     static let protocolVersion: UInt32 = 2
     static let shutdownNum = UInt64.max
     /// Whole-datagram budget for a 1280-octet IPv4 path (minus IP and UDP headers).
-    static let datagramBudget = 1280 - 28
-    static let maxFragmentContents = datagramBudget - DatagramCodec.overhead - Fragment.headerLength
+    static let ipv4DatagramBudget = 1280 - 28
+    /// The same for IPv6, with room for two minimal extension headers.
+    static let ipv6DatagramBudget = 1280 - 64
+    /// After the OS refuses a datagram as too big.
+    static let fallbackDatagramBudget = 500
+
+    /// Whole-datagram budget in use. Defaults to the smaller IPv6 one until the peer's
+    /// address family is known.
+    var datagramBudget = MoshSession.ipv6DatagramBudget
+    var maxFragmentContents: Int { datagramBudget - DatagramCodec.overhead - Fragment.headerLength }
 
     struct Output {
         var datagrams: [Data] = []
         var host: [HostInstruction] = []
         /// The server announced shutdown (its shell exited).
         var remoteShutdown = false
+        /// Set when a new host state was applied.
+        var applied: Applied?
+    }
+
+    struct Applied {
+        var oldNum: UInt64
+        var newNum: UInt64
+        /// The newest user-stream state the server had when it sent this.
+        var serverAck: UInt64
+        /// The oldest host state the server may still diff against.
+        var throwaway: UInt64
     }
 
     struct Stats {
@@ -100,6 +125,8 @@ final class MoshSession {
         var wrongDirection = 0
         var instructionsReceived = 0
         var diffsApplied = 0
+        /// Non-empty diffs applied on top of a state older than the newest one we had.
+        var diffsAppliedToOlderState = 0
         /// Diffs we could not apply because they were relative to a state we no longer hold.
         var diffsSkippedOldState = 0
         var duplicateStates = 0
@@ -122,6 +149,8 @@ final class MoshSession {
     private var rttvar: Double = 500
     private var haveRTTSample = false
     private(set) var heardFromServer = false
+    /// When the last authentic datagram from the server arrived.
+    private(set) var lastHeard: UInt64 = 0
 
     // Fragments
     private var nextFragmentID: UInt64 = 0
@@ -183,6 +212,12 @@ final class MoshSession {
     // MARK: Status
 
     var shutdownAcknowledged: Bool { outgoing.first?.num == Self.shutdownNum }
+    /// The user-stream state number that newly queued input will travel in.
+    var nextUserStateNum: UInt64 { outgoing[outgoing.count - 1].num &+ 1 }
+    /// The newest of our states the server has acknowledged.
+    var userStateAcked: UInt64 { outgoing[0].num }
+    /// Last time a datagram from the server acknowledged one of our states.
+    var lastRoundTrip: UInt64 { lastAckedRoundTrip }
     var ackedServerShutdown: Bool { lastAckSent == Self.shutdownNum }
 
     func shutdownTimedOut(now: UInt64) -> Bool {
@@ -214,7 +249,8 @@ final class MoshSession {
 
     // MARK: Receive
 
-    func receive(_ datagram: Data, now: UInt64) -> Output {
+    /// `holds(old)` says whether the caller can apply a diff based on host state `old`.
+    func receive(_ datagram: Data, now: UInt64, holds: ((UInt64) -> Bool)? = nil) -> Output {
         var output = Output()
         let packet: Packet
         do {
@@ -229,6 +265,7 @@ final class MoshSession {
         }
         stats.datagramsReceived += 1
         heardFromServer = true
+        lastHeard = now
 
         if packet.seq >= expectedSeq {
             expectedSeq = packet.seq + 1
@@ -272,7 +309,13 @@ final class MoshSession {
             ackOwed = true
             return output
         }
-        guard instruction.oldNum == remoteNum, instruction.newNum > remoteNum else {
+        if instruction.newNum < remoteNum {
+            // Older than what we show (reordered): nothing to gain from it.
+            stats.duplicateStates += 1
+            return output
+        }
+        let canApply = holds?(instruction.oldNum) ?? (instruction.oldNum == remoteNum)
+        guard canApply else {
             stats.diffsSkippedOldState += 1
             // Based on an older state than ours: the server has not seen our ack yet
             // (lost, or still in flight). Re-ack now so it re-bases on what we hold.
@@ -281,6 +324,9 @@ final class MoshSession {
         }
         guard let host = try? HostMessage.decode(instruction.diff) else { return output }
 
+        if instruction.oldNum != remoteNum && !instruction.diff.isEmpty { stats.diffsAppliedToOlderState += 1 }
+        output.applied = Applied(oldNum: instruction.oldNum, newNum: instruction.newNum,
+                                 serverAck: instruction.ackNum, throwaway: instruction.throwawayNum)
         remoteNum = instruction.newNum
         ackNum = instruction.newNum
         lastNewHostState = now
@@ -373,6 +419,14 @@ final class MoshSession {
         }
     }
 
+    /// One shutdown instruction right now, whatever the timers say (used when the
+    /// transport is dropped without close and cannot wait for an ack).
+    func shutdownDatagrams(now: UInt64) -> [Data] {
+        startShutdown(now: now)
+        planTimers(now: now)
+        return sendBareInstruction(now: now)
+    }
+
     private func sendBareInstruction(now: UInt64) -> [Data] {
         let oldNum = outgoing[peerHolds].num
         let newNum = shutdownInProgress ? Self.shutdownNum : outgoing[outgoing.count - 1].num &+ 1
@@ -435,7 +489,7 @@ final class MoshSession {
         // compress() only fails on allocation failure.
         let payload = (try? Zlib.compress(instruction.encoded())) ?? Data()
         nextFragmentID += 1
-        let datagrams = Fragment.split(payload, id: nextFragmentID, maxContents: Self.maxFragmentContents)
+        let datagrams = Fragment.split(payload, id: nextFragmentID, maxContents: maxFragmentContents)
             .map { seal($0.encoded, now: now) }
         lastAckSent = ackNum
         ackOwed = false

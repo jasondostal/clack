@@ -105,6 +105,8 @@ actor HeadlessScreen {
     private let delegate = NullTerminalDelegate()
     private(set) var bytes = Data()
     private(set) var closes: [Error?] = []
+    private(set) var connectivity: [(at: Date, change: Connectivity)] = []
+    private(set) var eventsAfterClose = 0
     private(set) var finished = false
     private(set) var lastEvent = Date()
     private var waiters: [UUID: (condition: @Sendable (HeadlessScreenState) -> Bool, what: String, continuation: CheckedContinuation<Void, Error>)] = [:]
@@ -128,12 +130,14 @@ actor HeadlessScreen {
 
     private func append(_ event: TransportEvent) {
         lastEvent = Date()
+        if !closes.isEmpty { eventsAfterClose += 1 }
         switch event {
         case .output(let data):
             bytes.append(data)
             terminal.feed(byteArray: [UInt8](data))
-        case .connectivity:
-            break
+            outputCount += 1
+        case .connectivity(let change):
+            connectivity.append((Date(), change))
         case .closed(let error):
             closes.append(error)
         }
@@ -147,7 +151,17 @@ actor HeadlessScreen {
 
     func resize(cols: Int, rows: Int) { terminal.resize(cols: cols, rows: rows) }
 
-    var state: HeadlessScreenState { HeadlessScreenState(text: screenText, finished: finished) }
+    private(set) var outputCount = 0
+
+    var state: HeadlessScreenState {
+        HeadlessScreenState(text: screenText, finished: finished, connectivity: connectivity.map(\.change))
+    }
+
+    func waitForConnectivity(_ change: @escaping @Sendable (Connectivity) -> Bool, count: Int = 1, timeout: Double) async throws {
+        try await wait(for: "connectivity event", timeout: timeout) { $0.connectivity.filter(change).count >= count }
+    }
+
+    var cursor: (x: Int, y: Int) { terminal.getCursorLocation() }
 
     var screenText: String {
         (0..<terminal.rows).map { row in rowText(row) }.joined(separator: "\n")
@@ -205,6 +219,85 @@ actor HeadlessScreen {
 struct HeadlessScreenState: Sendable {
     let text: String
     let finished: Bool
+    var connectivity: [Connectivity] = []
+}
+
+// MARK: - An impaired UDP path (real sockets, added delay / loss / reordering)
+
+/// Wraps the real UDPLink: drops and delays datagrams in both directions on the
+/// transport's own queue, so the session engine sees a slow, lossy, reordering link
+/// to a real mosh-server.
+final class ImpairedLink: DatagramLink {
+    final class Dice: @unchecked Sendable {
+        private let lock = NSLock()
+        private var rng: SeededRandom
+        init(seed: UInt64) { rng = SeededRandom(seed: seed) }
+        func chance(_ p: Double) -> Bool { lock.withLock { rng.chance(p) } }
+        func below(_ n: UInt64) -> UInt64 { lock.withLock { rng.below(n) } }
+    }
+
+    private let inner: DatagramLink
+    private let queue: DispatchQueue
+    private let profile: LinkProfile
+    private let dice: Dice
+
+    static func factory(_ profile: LinkProfile, seed: UInt64 = 1) -> LinkFactory {
+        let dice = Dice(seed: seed)
+        return { endpoint, queue, events in ImpairedLink(endpoint: endpoint, queue: queue, events: events, profile: profile, dice: dice) }
+    }
+
+    init(endpoint: MoshEndpoint, queue: DispatchQueue, events: LinkEvents, profile: LinkProfile, dice: Dice) {
+        self.queue = queue
+        self.profile = profile
+        self.dice = dice
+        var wrapped = events
+        let deliver = events.datagram
+        wrapped.datagram = { data in
+            if dice.chance(profile.lossDown) { return }
+            queue.asyncAfter(deadline: .now() + .milliseconds(Int(ImpairedLink.delay(profile, dice)))) { deliver(data) }
+        }
+        inner = UDPLink(endpoint: endpoint, queue: queue, events: wrapped)
+    }
+
+    private static func delay(_ profile: LinkProfile, _ dice: Dice) -> UInt64 {
+        var d = profile.oneWay
+        if dice.chance(profile.reorder) { d += 1 + dice.below(max(profile.reorderExtra, 1)) }
+        return d
+    }
+
+    func send(_ datagram: Data, completion: (() -> Void)?) {
+        if dice.chance(profile.lossUp) { completion?(); return }
+        queue.asyncAfter(deadline: .now() + .milliseconds(Int(Self.delay(profile, dice)))) { [inner] in
+            inner.send(datagram, completion: completion)
+        }
+    }
+
+    func cancel() { inner.cancel() }
+    var localPort: UInt16? { inner.localPort }
+}
+
+/// The latest prediction overlay from a transport.
+actor OverlayWatcher {
+    private(set) var latest = PredictionOverlay.empty
+    private(set) var everShown = false
+    private(set) var shownLog: [String] = []
+    var recordShown = false
+
+    static func attach(_ stream: AsyncStream<PredictionOverlay>) -> OverlayWatcher {
+        let watcher = OverlayWatcher()
+        Task { for await overlay in stream { await watcher.set(overlay) } }
+        return watcher
+    }
+
+    private func set(_ overlay: PredictionOverlay) {
+        latest = overlay
+        if !overlay.cells.isEmpty {
+            everShown = true
+            if recordShown { shownLog.append(overlay.cells.map(\.text).joined()) }
+        }
+    }
+
+    func startRecording() { recordShown = true; shownLog = [] }
 }
 
 final class NullTerminalDelegate: TerminalDelegate {
