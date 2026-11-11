@@ -316,4 +316,20 @@ final class PredictionTests: XCTestCase {
         XCTAssertFalse(h.overlay.cells.isEmpty)
         XCTAssertEqual(h.overlay.afterOutput, h.outputEvents, "valid for the screen the app has now")
     }
+
+    func testOverlayCarriesTheResizesItWasMadeAfter() throws {
+        let h = try SimHarness(link: .rtt(400))
+        h.advance(3000)
+        run(h, "echo warm")
+        _ = typeAndTime(h, "a", interval: 600, log: SimHarness.ViolationLog())
+        h.type("b")
+        XCTAssertFalse(h.overlay.cells.isEmpty)
+        XCTAssertEqual(h.overlay.afterResizes, 0)
+        h.resize(cols: 70, rows: 20)
+        XCTAssertTrue(h.overlay.cells.isEmpty, "a resize drops the run")
+        XCTAssertEqual(h.overlay.afterResizes, 1, "and the empty overlay says it is after the resize")
+        h.settle()
+        h.type("\u{15}")
+        h.settle()
+    }
 }

@@ -79,6 +79,12 @@ public struct PredictionOverlay: Equatable, Sendable {
     /// The overlay is valid for the screen after the app has fed this many `.output`
     /// events into its terminal; until then keep drawing the previous overlay.
     public var afterOutput: Int
+    /// How many `resize` calls the transport had taken when this overlay was made.
+    /// The app's terminal is resized locally before the transport hears of it, so an
+    /// overlay made before the transport took the app's latest resize was laid out for
+    /// a screen of another size: draw only when this equals the number of resizes the
+    /// app has asked for.
+    public var afterResizes: Int = 0
 
     public var isEmpty: Bool { cells.isEmpty && cursor == nil }
 

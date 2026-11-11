@@ -109,3 +109,37 @@ final class UDPLink: DatagramLink {
         return nil
     }
 }
+
+/// A UDPLink with a fixed added delay in each direction, on the transport's queue: a
+/// slow link to a real server without touching any network configuration. For trying
+/// predictions by hand (`MoshConnectOptions.simulatedOneWayDelay`), not for real use.
+final class DelayedLink: DatagramLink {
+    private let inner: UDPLink
+    private let queue: DispatchQueue
+    private let delay: DispatchTimeInterval
+
+    static func factory(oneWayMilliseconds: Int) -> LinkFactory {
+        { endpoint, queue, events in DelayedLink(endpoint: endpoint, queue: queue, events: events, oneWayMilliseconds: oneWayMilliseconds) }
+    }
+
+    init(endpoint: MoshEndpoint, queue: DispatchQueue, events: LinkEvents, oneWayMilliseconds: Int) {
+        self.queue = queue
+        let delay = DispatchTimeInterval.milliseconds(max(0, oneWayMilliseconds))
+        self.delay = delay
+        var delayed = events
+        let deliver = events.datagram
+        delayed.datagram = { data in queue.asyncAfter(deadline: .now() + delay) { deliver(data) } }
+        inner = UDPLink(endpoint: endpoint, queue: queue, events: delayed)
+    }
+
+    func send(_ datagram: Data, completion: (() -> Void)?) {
+        queue.asyncAfter(deadline: .now() + delay) { [inner] in inner.send(datagram, completion: completion) }
+    }
+
+    func cancel() {
+        // After the sends already delayed, so a final datagram still leaves.
+        queue.asyncAfter(deadline: .now() + delay) { [inner] in inner.cancel() }
+    }
+
+    var localPort: UInt16? { inner.localPort }
+}
