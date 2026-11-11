@@ -75,6 +75,12 @@ struct RootView: View {
                 Text(SessionManager.fullMessage)
             }
             .task { await applyLaunchOptions() }
+            // An ssh:// link: Quick connect, filled in; connecting is still a tap away.
+            .onOpenURL { url in
+                guard let prefill = QuickConnectAddress.prefill(from: url) else { return }
+                sessions.leave()
+                panel = .quickConnect(prefill: prefill)
+            }
             // Bells: which session is in front (one behind it notifies), and a tapped bell
             // notification brings its session forward (SessionBell, SessionOpenRequest).
             .onChange(of: sessions.visibleID, initial: true) { _, _ in

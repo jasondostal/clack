@@ -55,6 +55,13 @@ targets:
         UILaunchScreen:
           UIColorName: LaunchBackground
         UIRequiresFullScreen: true
+        # ssh://user@host:port links open Quick connect with the fields filled in (never
+        # connecting by themselves). Other SSH apps may claim the scheme too.
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.ducktyping.clack.ssh
+            CFBundleTypeRole: Viewer
+            CFBundleURLSchemes:
+              - ssh
         # JetBrains Mono NL (SIL OFL 1.1, see Clack/Resources/Fonts/JetBrainsMono-OFL.txt):
         # the terminal font and the app's data labels.
         UIAppFonts:
