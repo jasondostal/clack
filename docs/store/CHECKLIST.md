@@ -8,7 +8,9 @@ given.
 
 1. DONE-IN-REPO: version 1.0, build 1 (project.yml MARKETING_VERSION / CURRENT_PROJECT_VERSION).
 2. DONE-IN-REPO: privacy manifest (Clack/Resources/PrivacyInfo.xcprivacy), purpose
-   strings for local network, Face ID and Add to Photos, app icon (1024 marketing icon, no
+   strings for local network, Face ID (App Lock and "Ask each time" Secure Enclave keys)
+   and Add to Photos (notifications need no purpose string: the permission is asked only
+   when the user turns on Settings > Bell > Notify on bell), app icon (1024 marketing icon, no
    alpha), launch screen (LaunchBackground colour), Settings > Acknowledgements with every
    licence text, NOTICE.
 3. DONE-IN-REPO: Release builds clean for the simulator and for generic iOS (unsigned);
