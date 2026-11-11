@@ -176,6 +176,8 @@ final class PredictionEngine {
         var confirmed = 0
         var wrong = 0
         var barriers = 0
+        /// Times a guessed anchor made confirmed keys tentative again.
+        var demoted = 0
     }
 
     static let srttShowAbove = 60.0
@@ -378,7 +380,10 @@ final class PredictionEngine {
         // is a guess (keys between echo ack and ack_num), the keys after it become
         // tentative: nothing is drawn until a later screen matches an image built on the
         // guess, which proves it.
-        if !exact && typed[received...].contains(where: { $0.epoch <= confirmedEpoch }) { demote() }
+        if !exact && typed[received...].contains(where: { $0.epoch <= confirmedEpoch }) {
+            stats.demoted += 1
+            demote()
+        }
         settle(dropping: received, truth: truth, extent: nil, certain: exact, contradicted: contradicted)
     }
 
