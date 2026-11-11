@@ -1,36 +1,36 @@
-name: Splice
+name: Clack
 options:
   bundleIdPrefix: dev.ducktyping
   deploymentTarget:
     iOS: "17.0"
   createIntermediateGroups: true
 packages:
-  SpliceCore:
-    path: SpliceCore
+  ClackCore:
+    path: ClackCore
   SwiftTerm:
     url: https://github.com/migueldeicaza/SwiftTerm.git
     from: 1.99.3
 targets:
-  Splice:
+  Clack:
     type: application
     platform: iOS
     sources:
-      - path: Splice/Sources
-      - path: Splice/Resources
+      - path: Clack/Sources
+      - path: Clack/Resources
     dependencies:
-      - package: SpliceCore
-        product: SpliceTransport
-      - package: SpliceCore
-        product: SpliceSSH
+      - package: ClackCore
+        product: ClackTransport
+      - package: ClackCore
+        product: ClackSSH
       - package: SwiftTerm
     info:
-      path: Splice/Info.plist
+      path: Clack/Info.plist
       properties:
-        CFBundleDisplayName: Splice
+        CFBundleDisplayName: Clack
         # from MARKETING_VERSION / CURRENT_PROJECT_VERSION below (XcodeGen otherwise writes a literal 1.0 / 1)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        NSLocalNetworkUsageDescription: Splice connects to SSH servers on your local network.
+        NSLocalNetworkUsageDescription: Clack connects to SSH servers on your local network.
         UILaunchScreen:
           UIColorName: LaunchBackground
         UIRequiresFullScreen: true
@@ -43,7 +43,7 @@ targets:
         # owner has to answer the export question for before App Store upload.
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.ducktyping.splice
+        PRODUCT_BUNDLE_IDENTIFIER: dev.ducktyping.clack
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
@@ -53,19 +53,19 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
     scheme:
       testTargets:
-        - SpliceTests
-  SpliceTests:
+        - ClackTests
+  ClackTests:
     type: bundle.unit-test
     platform: iOS
     sources:
-      - path: Splice/Tests
+      - path: Clack/Tests
     dependencies:
-      - target: Splice
-      - package: SpliceCore
-        product: SpliceTransport
+      - target: Clack
+      - package: ClackCore
+        product: ClackTransport
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.ducktyping.splice.tests
+        PRODUCT_BUNDLE_IDENTIFIER: dev.ducktyping.clack.tests
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic

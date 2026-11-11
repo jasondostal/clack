@@ -4,7 +4,7 @@
 #   tools/shots/shoot.sh            # use the existing DerivedData-sim build
 #   tools/shots/shoot.sh --build    # xcodegen + build first
 #
-# Everything runs from launch arguments (see Splice/Sources/App/LaunchOptions.swift);
+# Everything runs from launch arguments (see Clack/Sources/App/LaunchOptions.swift);
 # no taps, no network. Needs a booted iPhone simulator ("iPhone 18 Pro Max" by default,
 # override with SIM=...).
 set -euo pipefail
@@ -12,17 +12,17 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="$ROOT/tools/shots/out"
 SIM="${SIM:-iPhone 18 Pro Max}"
-BUNDLE=dev.ducktyping.splice
+BUNDLE=dev.ducktyping.clack
 SETTLE="${SETTLE:-4}"
 
 cd "$ROOT"
 if [[ "${1:-}" == "--build" ]]; then
     xcodegen generate
-    xcodebuild -scheme Splice -destination "platform=iOS Simulator,name=$SIM" \
+    xcodebuild -scheme Clack -destination "platform=iOS Simulator,name=$SIM" \
         -derivedDataPath DerivedData-sim -skipPackagePluginValidation build -quiet
 fi
 
-APP="$ROOT/DerivedData-sim/Build/Products/Debug-iphonesimulator/Splice.app"
+APP="$ROOT/DerivedData-sim/Build/Products/Debug-iphonesimulator/Clack.app"
 [[ -d "$APP" ]] || { echo "no build at $APP (run with --build)" >&2; exit 1; }
 
 DEVICE=$(xcrun simctl list devices booted | grep -F "$SIM (" | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
