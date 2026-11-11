@@ -65,8 +65,11 @@ struct HostKeyPromptView: View {
             }
             .accessibilityElement(children: .combine)
             AdaptiveStack {
+                // The primary key takes the spare width; without a floor here the row hands
+                // Cancel nothing and it draws as an empty sliver.
                 Button { answer(false) } label: { Text("Cancel").frame(maxWidth: .infinity) }
                     .buttonStyle(KeycapButtonStyle(kind: .secondary))
+                    .frame(minWidth: 108)
                 Button { answer(true) } label: {
                     Text("Trust and connect").frame(maxWidth: .infinity)
                 }
