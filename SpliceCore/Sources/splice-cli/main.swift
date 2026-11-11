@@ -126,6 +126,7 @@ func describe(_ error: Error) -> String {
     switch error {
     case .closed: return "connection closed"
     case .connectFailed(let message): return message
+    case .connectionLost(let message): return "connection lost: \(message)"
     case .authFailed(let message): return "authentication failed: \(message)"
     case .hostKeyMismatch(let expected, let got):
         return "HOST KEY CHANGED (expected \(expected), got \(got)); refusing to connect"

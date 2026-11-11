@@ -173,6 +173,7 @@ final class TerminalSession: ObservableObject {
             switch error {
             case .closed: return "The connection is closed."
             case .connectFailed(let reason): return "Could not connect: \(reason)"
+            case .connectionLost(let reason): return "Connection lost: \(reason)"
             case .authFailed(let reason): return "Authentication failed: \(reason)"
             case .hostKeyMismatch(let expected, let got):
                 return "The server's host key changed.\nTrusted: \(expected)\nPresented: \(got)"

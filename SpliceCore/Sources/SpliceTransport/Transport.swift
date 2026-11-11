@@ -41,6 +41,8 @@ public protocol TerminalTransport: AnyObject, Sendable {
 public enum TransportError: Error, Equatable, Sendable {
     case closed
     case connectFailed(String)
+    /// An established session dropped (network change, timeout, server went away).
+    case connectionLost(String)
     case authFailed(String)
     /// The server's host key didn't match the one we trusted before.
     case hostKeyMismatch(expected: String, got: String)

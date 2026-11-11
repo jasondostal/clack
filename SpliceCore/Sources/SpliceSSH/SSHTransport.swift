@@ -587,7 +587,7 @@ enum ErrorText {
     /// An error that ended an established session, as the `.closed` payload.
     static func sessionError(_ error: Error) -> Error {
         if let error = error as? TransportError { return error }
-        return TransportError.connectFailed("Connection lost: \(describe(error)).")
+        return TransportError.connectionLost(describe(error))
     }
 
     static func describe(_ error: Error) -> String {
