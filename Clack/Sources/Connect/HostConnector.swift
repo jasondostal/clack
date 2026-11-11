@@ -46,6 +46,14 @@ protocol CredentialSource: Sendable {
     /// nil when the key is no longer stored.
     func keyMaterial(id: UUID) async throws -> StoredKeyMaterial?
     func setPassphrase(_ passphrase: String, keyID: UUID) async throws
+    /// A device-bound (Secure Enclave) key ready to sign; nil when `id` isn't one. May
+    /// ask for Face ID / Touch ID / the passcode first (`reason` is shown).
+    func deviceSigningKey(id: UUID, reason: String) async throws -> (any SigningKey)?
+}
+
+extension CredentialSource {
+    /// Sources without device-bound keys (test fakes).
+    func deviceSigningKey(id: UUID, reason: String) async throws -> (any SigningKey)? { nil }
 }
 
 struct StoredKeyMaterial: Sendable, Equatable {
@@ -155,7 +163,13 @@ final class HostConnector {
                            secret: .init(kind: .password, value: answer.secret, answer: answer))
 
         case .key(let id):
-            guard let material = try await credentials.keyMaterial(id: id) else { throw CredentialError.missingKey }
+            guard let material = try await credentials.keyMaterial(id: id) else {
+                // A Secure Enclave key: nothing to type, the enclave signs (mosh's bootstrap SSH too).
+                if let key = try await credentials.deviceSigningKey(id: id, reason: "Sign in to \(account)") {
+                    return Attempt(credential: .signingKey(key), secret: nil)
+                }
+                throw CredentialError.missingKey
+            }
             guard OpenSSHKeyInfo.isEncrypted(material.openSSH) else {
                 return Attempt(credential: .privateKey(openSSH: material.openSSH, passphrase: nil), secret: nil)
             }
