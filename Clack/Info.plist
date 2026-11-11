@@ -22,8 +22,12 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<true/>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Clack asks for Face ID before it signs in with a Secure Enclave key that is set to ask each time.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Clack connects to SSH and mosh servers on your local network.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Clack adds an image to your photo library only when you choose Save Image for a file you downloaded.</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>JetBrainsMonoNL-Regular.ttf</string>

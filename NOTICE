@@ -1,4 +1,48 @@
-Clack bundles the following third-party and generated assets.
+Clack bundles the following third-party code and assets, and the project's own
+generated assets. The app shows the same list, with every licence's full text, in
+Settings > Acknowledgements (Clack/Sources/App/Acknowledgements.swift; the texts are in
+Clack/Resources/Licenses and Clack/Resources/Fonts).
+
+Swift packages linked into the app (versions as pinned in ClackCore/Package.resolved)
+
+SwiftTerm 1.99.3
+  Source:  https://github.com/migueldeicaza/SwiftTerm
+  Licence: MIT. Copyright (c) 2019-2026 Miguel de Icaza; (c) 2017-2019 The xterm.js
+           authors; (c) 2014-2016 SourceLair Private Company; (c) 2012-2013 Christopher
+           Jeffrey; (c) 2016 Ryan L McIntyre. Text: Clack/Resources/Licenses/SwiftTerm-MIT.txt
+
+SwiftNIO SSH 0.15.1 (swift-nio-ssh)
+  Source:  https://github.com/apple/swift-nio-ssh
+  Licence: Apache 2.0. Copyright Apple Inc. and the SwiftNIO project authors.
+           Text: Clack/Resources/Licenses/Apache-2.0.txt
+
+SwiftNIO 2.105.0 (swift-nio: NIOCore, NIOPosix, NIOEmbedded, NIOFoundationCompat and
+their internal modules)
+  Source:  https://github.com/apple/swift-nio
+  Licence: Apache 2.0. Copyright Apple Inc. and the SwiftNIO project authors.
+           Text: Clack/Resources/Licenses/Apache-2.0.txt; its NOTICE:
+           Clack/Resources/Licenses/SwiftNIO-NOTICE.txt
+
+Swift Crypto 3.15.1 (swift-crypto: Crypto; on iOS this re-exports Apple CryptoKit, and
+its BoringSSL copy is not built)
+  Source:  https://github.com/apple/swift-crypto
+  Licence: Apache 2.0. Copyright Apple Inc. and the SwiftCrypto project authors.
+           Text: Clack/Resources/Licenses/Apache-2.0.txt; its NOTICE:
+           Clack/Resources/Licenses/SwiftCrypto-NOTICE.txt
+
+Swift Atomics 1.3.1 (swift-atomics) and Swift Collections 1.7.6 (swift-collections:
+DequeModule and its internal modules), used by SwiftNIO
+  Source:  https://github.com/apple/swift-atomics, https://github.com/apple/swift-collections
+  Licence: Apache 2.0 with Runtime Library Exception. Copyright Apple Inc. and the Swift
+           project authors. Text: Clack/Resources/Licenses/Apache-2.0-Swift-Runtime-Exception.txt
+
+Resolved but not in the app: swift-argument-parser (SwiftTerm's tools), swift-png and h
+(SwiftTerm on non-Apple platforms), swift-asn1 (swift-crypto's BoringSSL build),
+swift-system (SwiftNIO's file system module). clack-cli and the tests use more of
+swift-nio; they are not shipped.
+
+Fonts, sounds and images
+
 
 JetBrains Mono NL 2.304 (Regular, Italic, Bold, Bold Italic, Medium, SemiBold)
   Files:   Clack/Resources/Fonts/JetBrainsMonoNL-*.ttf

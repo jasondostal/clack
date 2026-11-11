@@ -57,6 +57,7 @@ import Foundation
 ///                                 hostKey, authenticating) to show the progress card;
 ///                                 "fail" fails at sign-in (the failed card)
 ///     -debugSettings YES          open the settings screen
+///     -debugAcknowledgements YES  with -debugSettings: open its acknowledgements
 ///     -debugMoshDelay <ms>        mosh sessions add this one-way delay in each
 ///                                 direction on our side (a slow link to a near server)
 ///     -debugSelectTheme a|b       with -debugSettings: pick that theme ~1 s after
@@ -163,6 +164,7 @@ enum LaunchOptions {
     static var editorSave: Bool { defaults.bool(forKey: "debugEditorSave") }
     static var connectHold: String? { defaults.string(forKey: "debugConnectHold") }
     static var settings: Bool { defaults.bool(forKey: "debugSettings") }
+    static var acknowledgements: Bool { defaults.bool(forKey: "debugAcknowledgements") }
     static var selectTheme: String? { defaults.string(forKey: "debugSelectTheme") }
     static var reorder: Bool { defaults.bool(forKey: "debugReorder") }
     static var sampleKeys: Bool { defaults.bool(forKey: "debugSampleKeys") }

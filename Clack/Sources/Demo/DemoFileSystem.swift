@@ -326,4 +326,117 @@ extension DemoFileSystem {
         demo.chunkDelay = 0.05
         return demo
     }
+
+    /// What is directly in `directory` (links not followed), for the demo session's `ls`.
+    func children(of directory: String) -> [(name: String, node: Node)] {
+        lock.withLock {
+            nodes.filter { $0.key != directory && Self.parent($0.key) == directory }
+                .map { (name: RemotePath.name(of: $0.key), node: $0.value) }
+        }
+    }
+}
+
+/// The demo session's `ls`: the demo file tree's home folder (the one Demo files
+/// browses), formatted and coloured the way GNU ls does on a typical server.
+enum DemoListing {
+    typealias Entry = (name: String, node: DemoFileSystem.Node)
+    static let user = "demo"
+
+    static func home(long: Bool, all: Bool, cols: Int, now: Date = Date()) -> String {
+        let tree = DemoFileSystem.sample(now: now)
+        var entries = tree.children(of: "/home/demo").filter { all || !$0.name.hasPrefix(".") }
+        if all, let home = tree.node("/home/demo"), let parent = tree.node("/home") {
+            entries += [(name: ".", node: home), (name: "..", node: parent)]
+        }
+        // ls's collation: case and leading dots ignored.
+        entries.sort { (sortKey($0.name), $0.name) < (sortKey($1.name), $1.name) }
+        return long ? longFormat(entries, now: now) : columns(entries, cols: cols)
+    }
+
+    static func sortKey(_ name: String) -> String {
+        String(name.drop { $0 == "." }).lowercased()
+    }
+
+    static func coloured(_ name: String, _ node: DemoFileSystem.Node) -> String {
+        switch node.kind {
+        case .directory: return "\u{1b}[1;34m\(name)\u{1b}[0m"
+        case .symlink: return "\u{1b}[1;36m\(name)\u{1b}[0m"
+        case .file where node.permissions & 0o111 != 0: return "\u{1b}[1;32m\(name)\u{1b}[0m"
+        default: return name
+        }
+    }
+
+    /// Short format: names in columns, filled top to bottom, as many as the width allows.
+    static func columns(_ entries: [Entry], cols: Int) -> String {
+        guard !entries.isEmpty else { return "" }
+        let width = (entries.map(\.name.count).max() ?? 0) + 2
+        let perRow = max(1, cols / width)
+        let rows = (entries.count + perRow - 1) / perRow
+        var out = ""
+        for row in 0..<rows {
+            var line = ""
+            for column in 0..<perRow {
+                let index = column * rows + row
+                guard index < entries.count else { break }
+                let entry = entries[index]
+                line += coloured(entry.name, entry.node)
+                if (column + 1) * rows + row < entries.count {
+                    line += String(repeating: " ", count: width - entry.name.count)
+                }
+            }
+            out += line + "\r\n"
+        }
+        return out
+    }
+
+    /// Long format: mode, links, owner, group, size, date, name (-> target).
+    static func longFormat(_ entries: [Entry], now: Date) -> String {
+        let sizes: [UInt64] = entries.map {
+            switch $0.node.kind {
+            case .directory: return 4096
+            case .symlink: return UInt64($0.node.target?.utf8.count ?? 0)
+            default: return $0.node.byteCount
+            }
+        }
+        let sizeWidth = sizes.map { String($0).count }.max() ?? 1
+        let blocks = sizes.reduce(UInt64(0)) { $0 + ($1 + 4095) / 4096 * 4 }
+        var out = "total \(blocks)\r\n"
+        for (entry, size) in zip(entries, sizes) {
+            let node = entry.node
+            let type: String
+            switch node.kind {
+            case .directory: type = "d"
+            case .symlink: type = "l"
+            case .file: type = "-"
+            case .other: type = "p"
+            }
+            var line = type + permissionString(node.permissions)
+            line += " " + (node.kind == .directory ? "2" : "1")
+            line += " \(user) \(user) "
+            line += String(repeating: " ", count: sizeWidth - String(size).count) + String(size)
+            line += " " + dateText(node.modified, now: now) + " " + coloured(entry.name, node)
+            if node.kind == .symlink, let target = node.target { line += " -> " + target }
+            out += line + "\r\n"
+        }
+        return out
+    }
+
+    /// "Nov  9 13:02" for the last six months, "Nov  9  2025" before.
+    static func dateText(_ date: Date, now: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = now.timeIntervalSince(date) < 180 * 86_400 ? "MMM d HH:mm" : "MMM d  yyyy"
+        var text = formatter.string(from: date)
+        // ls pads a one-digit day to two.
+        if let space = text.firstIndex(of: " "), text[text.index(after: space)...].prefix(while: \.isNumber).count == 1 {
+            text.insert(" ", at: space)
+        }
+        return text
+    }
+
+    static func permissionString(_ mode: UInt32) -> String {
+        let letters: [(UInt32, Character)] = [(0o400, "r"), (0o200, "w"), (0o100, "x"), (0o040, "r"), (0o020, "w"),
+                                              (0o010, "x"), (0o004, "r"), (0o002, "w"), (0o001, "x")]
+        return String(letters.map { mode & $0.0 != 0 ? $0.1 : "-" })
+    }
 }

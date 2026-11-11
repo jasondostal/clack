@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// App settings: theme, terminal text size, the accessory row's feel, predicted echo
-/// and iCloud sync, plus acknowledgements. Picking a theme recolours everything in place.
+/// and iCloud sync, plus the version and acknowledgements. Picking a theme recolours everything in place.
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.palette) private var p
@@ -11,6 +11,7 @@ struct SettingsView: View {
     @AppStorage(AppSettings.predictionModeKey) private var predictionMode = PredictionMode.adaptive.rawValue
     @AppStorage(TerminalFontSize.key) private var fontSize = Double(TerminalFontSize.standard)
     @State private var confirmation: ConfirmationRequest?
+    @State private var showsAcknowledgements = Self.debugOpensAcknowledgements
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -64,20 +65,50 @@ struct SettingsView: View {
                 SectionNote("The bolt in the session bar shows it working: outline while armed, filled while predicted typing is on screen, struck through when off.")
             }
             SyncSettingsSection(confirmation: $confirmation).id(SyncSettingsSection.id)
-            PanelSection("Acknowledgements") {
-                VStack(alignment: .leading, spacing: Space.s) {
-                    Text("JetBrains Mono, © 2020 The JetBrains Mono Project Authors, under the SIL Open Font License 1.1 (included with the app).")
-                    Text("Key click and app icon: made for Clack, public domain (CC0).")
+            PanelSection("About") {
+                VStack(spacing: 0) {
+                    HStack(spacing: Space.m) {
+                        Text("Version").font(.body.weight(.medium)).foregroundStyle(p.text.color)
+                        Spacer(minLength: Space.s)
+                        Text(verbatim: AppVersion.current.description)
+                            .font(Typeface.mono(14, relativeTo: .subheadline))
+                            .foregroundStyle(p.textSecondary.color)
+                    }
+                    .padding(.horizontal, Space.l)
+                    .padding(.vertical, Space.m)
+                    .accessibilityElement(children: .combine)
+                    CardDivider()
+                    Button { showsAcknowledgements = true } label: {
+                        HStack(spacing: Space.m) {
+                            VStack(alignment: .leading, spacing: Space.xxs) {
+                                Text("Acknowledgements").font(.body.weight(.medium)).foregroundStyle(p.text.color)
+                                Text("Open-source code and the font Clack is built with, and their licences.")
+                                    .font(.footnote).foregroundStyle(p.textSecondary.color)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(p.textTertiary.color)
+                                .accessibilityHidden(true)
+                        }
+                        .padding(.horizontal, Space.l)
+                        .padding(.vertical, Space.m)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressDimStyle())
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isButton)
                 }
-                .font(.footnote)
-                .foregroundStyle(p.textSecondary.color)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(Space.l)
-                .frame(maxWidth: .infinity, alignment: .leading)
                 .cardBackground()
             }
         }
         .confirmationPanel($confirmation)
+        .sheet(isPresented: $showsAcknowledgements) {
+            AcknowledgementsView()
+                .environment(\.palette, p)
+                .presentationBackground(p.canvas.color)
+        }
         #if DEBUG
         .task {
             // -debugSelectTheme a|b: pick a theme a moment after opening (in-place switch shot).
@@ -85,6 +116,15 @@ struct SettingsView: View {
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             theme.select(Palette.named(name))
         }
+        #endif
+    }
+
+    /// -debugAcknowledgements YES (with -debugSettings): open the acknowledgements.
+    private static var debugOpensAcknowledgements: Bool {
+        #if DEBUG
+        return LaunchOptions.acknowledgements
+        #else
+        return false
         #endif
     }
 

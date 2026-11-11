@@ -1,0 +1,33 @@
+Clack is an SSH and mosh client for iPhone, made to feel like a good keyboard: keycaps that press, a key row that has what a shell needs, and sessions that are still there when you come back.
+
+MOSH THAT KEEPS GOING
+Clack has its own mosh client, written for iOS. Switch from Wi-Fi to cellular, lock the phone, leave the app for an hour: a mosh session picks up where it was, and if iOS closed the app in the meantime, Clack reopens the session at launch. On a slow link, predictive echo shows your typing right away and corrects itself if the server disagrees. A bolt in the session bar tells you when it is working.
+
+SSH
+Connect over SSH with a password or a key. Clack checks each server's host key the first time you connect, shows its fingerprint to compare, and warns you clearly if it ever changes. Quick connect takes user@host:port for a one-off session and offers to save the host if it worked.
+
+KEYS
+Import an OpenSSH private key (passphrase-protected keys too), or make an Ed25519 key on the phone. Or make a Secure Enclave key: the private key is created inside the iPhone's Secure Enclave and can't be copied out, synced or backed up. Set it to ask for Face ID, Touch ID or the passcode on every sign-in if you like. Copy or share any key's public key to put on your servers.
+
+FILES
+Browse a host's files over SFTP: open, preview and share files, upload from the Files app, make folders, rename and delete. Open Files from a running session and it starts in the folder you are in.
+
+SNIPPETS
+Save the commands you type often and send them from the session bar with one tap, or type them without Return to edit first.
+
+A KEY ROW FOR THE SHELL
+Esc, Ctrl (tap for one key, double-tap to lock), Tab, arrows that repeat when held, and the symbols a shell needs, above the keyboard. Haptics per key and an optional key click. Pinch the terminal to change the text size. Paste of several lines asks first; tapped links show the whole address before opening.
+
+YOUR HOSTS ON ALL YOUR DEVICES
+Hosts, settings, known host keys and snippets sync through your own iCloud. Keys and passwords stay on the device unless you turn on Sync keys and passwords, which keeps them in your iCloud Keychain. Secure Enclave keys never sync.
+
+PRIVATE BY DESIGN
+No account, no analytics, no ads, no tracking. Clack has no server of its own: it talks only to the hosts you connect to, and to Apple's iCloud for your sync.
+
+LOOKS
+Two themes, Graphite and Slate, and JetBrains Mono as the terminal font.
+
+TRY IT WITHOUT A SERVER
+The demo session and demo file tree run on the phone, so you can try the terminal, the key row and Files before adding a host.
+
+Mosh needs mosh-server installed on the host (most package managers have a "mosh" package) and UDP ports 60000-61000 reachable.

@@ -30,3 +30,23 @@ enum AppSettings {
         defaults.object(forKey: keyHapticsKey) == nil ? true : defaults.bool(forKey: keyHapticsKey)
     }
 }
+
+/// The version Settings shows: "1.0 (1)", marketing version and build.
+struct AppVersion: Equatable, CustomStringConvertible {
+    var marketing: String
+    var build: String
+
+    init(marketing: String, build: String) {
+        self.marketing = marketing
+        self.build = build
+    }
+
+    init(info: [String: Any]) {
+        marketing = info["CFBundleShortVersionString"] as? String ?? "?"
+        build = info["CFBundleVersion"] as? String ?? "?"
+    }
+
+    static var current: AppVersion { AppVersion(info: Bundle.main.infoDictionary ?? [:]) }
+
+    var description: String { "\(marketing) (\(build))" }
+}
