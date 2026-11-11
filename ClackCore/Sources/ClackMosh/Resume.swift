@@ -87,7 +87,10 @@
 // state for `contactTimeout` (15 s by default), resending at the frame rate. No authentic
 // datagram by then: `noAnswer` (the server exited, timed out, was rebooted, or something
 // drops UDP). Authentic datagrams but no state we hold: `serverRejected`; at once if the
-// server's throwaway_num is newer than anything we hold (some other process acked it). Until
+// server's throwaway_num is newer than anything we hold (some other process acked it). A
+// server that is shutting down (signalled, or its network timeout fired while it still knew
+// our address) answers with its shutdown state: we ack it, so it exits, and fail with
+// `sessionEnded`. Until
 // the first applicable state the transport shows the snapshot's screen, which is a state the
 // server really had; it never applies a diff to a state it does not hold.
 
@@ -167,6 +170,9 @@ public enum MoshResumeError: Error, Equatable, Sendable {
     case noAnswer
     /// The server answered, but never with a state this snapshot holds. Offer a fresh login.
     case serverRejected
+    /// The server answered that the session is over: its program exited, it was signalled
+    /// (mosh-server shuts down cleanly on SIGTERM), or it timed out while we were away.
+    case sessionEnded
     /// The store refused to save the numbers the session was about to use.
     case storeFailed(String)
     /// The reason a suspended transport's event stream ends.

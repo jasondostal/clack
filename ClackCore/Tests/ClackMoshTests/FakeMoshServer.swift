@@ -46,6 +46,13 @@ final class FakeMoshServer {
 
     func kill() { exited = true }
 
+    /// SIGTERM: mosh-server tells the client the session is over (its shutdown state) and
+    /// exits once that is acknowledged; with no client address it exits at once.
+    func terminate(now: UInt64) {
+        if now > lastHeard + Self.detachAfter { exited = true } else { shuttingDown = true }
+    }
+    private var shuttingDown = false
+
     // Datagram layer
     private var seq: UInt64 = 0
     private var expectedSeq: UInt64 = 0
@@ -122,6 +129,10 @@ final class FakeMoshServer {
         if let index = sent.firstIndex(where: { $0.num == instruction.ackNum }) {
             sent.removeFirst(index)
         }
+        if shuttingDown && instruction.ackNum == MoshSession.shutdownNum {
+            exited = true
+            return
+        }
         // Expand coalesced keystrokes into single events to count like the client does.
         var flat: [UserInstruction] = []
         if let events = try? UserMessage.decode(instruction.diff) {
@@ -194,6 +205,10 @@ final class FakeMoshServer {
         }
         // Detached: nothing is sent until the client is heard again.
         guard now <= lastHeard + Self.detachAfter else { return [] }
+        if shuttingDown {
+            guard now >= lastSendTime + sendInterval else { return [] }
+            return sendInstruction(old: assumedState(now: now).num, new: MoshSession.shutdownNum, diff: Data(), now: now)
+        }
         appendOutput(app.tick(now: now), now: now)
         // Echo ack: newest input state received at least 50 ms ago.
         if let newest = inputHistory.last(where: { $0.at + 50 <= now }), newest.num > echoAck {

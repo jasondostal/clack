@@ -183,6 +183,22 @@ final class ResumeTests: XCTestCase {
         XCTAssertGreaterThan(h.sentSequenceNumbers.count, 3, "it kept trying until the bound")
     }
 
+    func testResumeAgainstAServerThatIsShuttingDown() throws {
+        let h = try SimHarness(link: .rtt(100), seed: 2)
+        let store = MemoryResumeStore()
+        h.advance(3000)
+        let snapshot = try h.suspend(store: store)
+        h.advance(1000)
+        h.server.terminate(now: h.now)   // SIGTERM, while it still has our address
+        try h.resume(snapshot, store: store)
+        let took = h.advance(until: 20_000) { $0.finished }
+        XCTAssertEqual(h.failure, .sessionEnded)
+        XCTAssertLessThan(took ?? .max, 1000, "the server's first answer says so")
+        h.advance(500)
+        XCTAssertTrue(h.server.exited, "our ack let it exit")
+        XCTAssertFalse(h.resumed)
+    }
+
     func testResumeWithADifferentWindowSize() throws {
         let h = try SimHarness(link: .rtt(300), seed: 4)
         let store = MemoryResumeStore()

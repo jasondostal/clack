@@ -84,6 +84,8 @@ final class MoshClient {
     private(set) var lastThrowaway: UInt64 = 0
     /// A resumed client's window size, sent once the server has answered.
     private var pendingResize: TerminalSize?
+    /// The server's first answer to a resume was its shutdown.
+    private var endedBeforeResume = false
     private let wallClock: () -> Date
     private(set) var stats = Stats()
 
@@ -260,7 +262,7 @@ final class MoshClient {
                 }
             }
             predictor.hostStateApplied(serverAck: applied.serverAck, echoAck: echo, truth: screens.display, now: now)
-            if let resume, !resume.resumed {
+            if let resume, !resume.resumed, !output.remoteShutdown {
                 resume.resumed = true
                 if let size = pendingResize {
                     // Only now: a new event makes the snapshot single-use (Resume.swift).
@@ -270,7 +272,11 @@ final class MoshClient {
                 }
             }
         }
-        if output.remoteShutdown { remoteEnded = true }
+        if output.remoteShutdown {
+            remoteEnded = true
+            // A resume that finds the session over is a failed resume (the ack still goes out).
+            if let resume, !resume.resumed { endedBeforeResume = true }
+        }
         effects.merge(service(now: now))
         return effects
     }
@@ -334,7 +340,7 @@ final class MoshClient {
         guard !finished else { return MoshEffects() }
         var effects = MoshEffects()
         if let resume {
-            if !resume.resumed && now >= resume.deadline {
+            if !resume.resumed && !remoteEnded && now >= resume.deadline {
                 resume.fail(session.heardFromServer ? .serverRejected : .noAnswer)
             }
             if let failure = resume.failure { return finish(failure) }
@@ -347,7 +353,7 @@ final class MoshClient {
         }
 
         if remoteEnded && session.ackedServerShutdown {
-            effects.merge(finish())
+            effects.merge(finish(endedBeforeResume ? .sessionEnded : nil))
             return effects
         }
         if closing {
