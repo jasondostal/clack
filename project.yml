@@ -47,8 +47,9 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSLocalNetworkUsageDescription: Clack connects to SSH and mosh servers on your local network.
-        # Secure Enclave keys set to "Ask each time" confirm with Face ID before signing in.
-        NSFaceIDUsageDescription: Clack asks for Face ID before it signs in with a Secure Enclave key that is set to ask each time.
+        # App Lock (Settings) unlocks with Face ID; Secure Enclave keys set to "Ask each
+        # time" confirm with Face ID before signing in.
+        NSFaceIDUsageDescription: Clack asks for Face ID to open the app when App Lock is on, and before it signs in with a Secure Enclave key that is set to ask each time.
         # The share sheet for a downloaded file offers Save Image, which adds to Photos.
         NSPhotoLibraryAddUsageDescription: Clack adds an image to your photo library only when you choose Save Image for a file you downloaded.
         UILaunchScreen:
