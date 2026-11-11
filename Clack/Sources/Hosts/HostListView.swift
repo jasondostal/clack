@@ -4,6 +4,7 @@ import SwiftUI
 struct HostListView: View {
     @EnvironmentObject private var hosts: HostStore
     @EnvironmentObject private var activity: HostActivityStore
+    @EnvironmentObject private var resume: ResumeCoordinator
     let openSession: (SessionTarget) -> Void
     /// The panel (sheet) on screen. Owned by the root so launch options can open one.
     @Binding var panel: Panel?
@@ -44,7 +45,7 @@ struct HostListView: View {
 
     var body: some View {
         Group {
-            if hosts.hosts.isEmpty && saveOffer == nil {
+            if hosts.hosts.isEmpty && saveOffer == nil && resume.parked.isEmpty && resume.notice == nil {
                 GeometryReader { geometry in
                     ScrollView {
                         VStack(spacing: 0) {
@@ -193,6 +194,9 @@ struct HostListView: View {
                         .padding(.horizontal, Space.gutter)
                         .padding(.bottom, Space.s)
                 }
+                if !reordering {
+                    suspendedSessions
+                }
             }
             .listRowInsets(EdgeInsets())
             .listRowSeparator(.hidden)
@@ -235,6 +239,23 @@ struct HostListView: View {
             }
         }
         #endif
+    }
+
+    /// Mosh sessions kept from an earlier run (see ResumeCoordinator), and what happened
+    /// to one that was ended.
+    @ViewBuilder private var suspendedSessions: some View {
+        if let notice = resume.notice {
+            ResumeNoticeCard(notice: notice) { resume.notice = nil }
+                .padding(.horizontal, Space.gutter)
+                .padding(.bottom, Space.s)
+        }
+        ForEach(resume.parked) { record in
+            SuspendedSessionCard(record: record, isEnding: resume.ending.contains(record.id),
+                                 resume: { openSession(.resumed(record)) },
+                                 end: { resume.end(record) })
+                .padding(.horizontal, Space.gutter)
+                .padding(.bottom, Space.s)
+        }
     }
 
     private func saveOfferCard(_ host: HostProfile) -> some View {

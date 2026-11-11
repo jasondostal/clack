@@ -78,6 +78,17 @@ import Foundation
 ///     -debugHideKeyboard YES      session: hide the keyboard ~2.5 s in
 ///     -debugSelectAll YES         session: select all ~2.5 s in (selection colours)
 ///     -debugDeleteHost <name>     hosts list: ask to delete that host
+///     -debugNoAutoResume YES      at launch, list stored mosh sessions on the hosts
+///                                 screen instead of reopening the newest
+///     -debugResumeTimeout <s>     how long a resume waits for the server (default 15)
+///     -debugSuspendExitAfter <s>  this long after launch: suspend every mosh session
+///                                 as on going to the background, then exit(0), as if
+///                                 iOS had ended the app there
+///
+/// Debug builds also take Darwin notifications (simctl spawn <sim> notifyutil -p <name>):
+///     dev.ducktyping.clack.debug.suspend       suspend every mosh session (stays open)
+///     dev.ducktyping.clack.debug.resume        resume them, as on returning to the foreground
+///     dev.ducktyping.clack.debug.suspend-exit  suspend every mosh session, then exit(0)
 enum LaunchOptions {
     private static var defaults: UserDefaults { .standard }
 
@@ -145,6 +156,15 @@ enum LaunchOptions {
     static var typeOnStart: Data? {
         defaults.string(forKey: "debugType").map { Data($0.replacingOccurrences(of: "\\n", with: "\r").utf8) }
     }
+    static var noAutoResume: Bool { defaults.bool(forKey: "debugNoAutoResume") }
+    static var resumeTimeout: Double? {
+        let value = defaults.double(forKey: "debugResumeTimeout")
+        return value > 0 ? value : nil
+    }
+    static var suspendExitAfter: Double? {
+        let value = defaults.double(forKey: "debugSuspendExitAfter")
+        return value > 0 ? value : nil
+    }
 
     /// "YES"-style values mean "on, no argument".
     static func isFlag(_ value: String) -> Bool {
@@ -156,5 +176,7 @@ enum LaunchOptions {
     static var typeInterval: Double? { nil }
     static var moshDelay: Int { 0 }
     static var connectHold: String? { nil }
+    static var noAutoResume: Bool { false }
+    static var resumeTimeout: Double? { nil }
     #endif
 }

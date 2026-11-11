@@ -7,12 +7,15 @@ enum SessionTarget: Identifiable, Equatable {
     case host(HostProfile)
     /// A one-off connection from quick connect (not saved).
     case quick(HostProfile)
+    /// A suspended mosh session kept from an earlier process, continued in a fresh terminal.
+    case resumed(SuspendedSession)
     case demo
 
     var id: String {
         switch self {
         case .host(let host): return host.id.uuidString
         case .quick(let host): return "quick-" + host.id.uuidString
+        case .resumed(let record): return "resumed-" + record.id.uuidString
         case .demo: return "demo"
         }
     }
@@ -21,6 +24,7 @@ enum SessionTarget: Identifiable, Equatable {
         switch self {
         case .host(let host): return host.name.isEmpty ? host.hostname : host.name
         case .quick(let host): return HostKeyTrust.endpoint(hostname: host.hostname, port: host.port, username: host.username)
+        case .resumed(let record): return record.title
         case .demo: return "demo"
         }
     }
@@ -30,6 +34,7 @@ enum SessionTarget: Identifiable, Equatable {
         switch self {
         case .host(let host), .quick(let host):
             return HostKeyTrust.endpoint(hostname: host.hostname, port: host.port, username: host.username)
+        case .resumed(let record): return record.endpoint
         case .demo: return nil
         }
     }
@@ -38,7 +43,18 @@ enum SessionTarget: Identifiable, Equatable {
     var carrierLabel: String {
         switch self {
         case .host(let host), .quick(let host): return host.carrier.rawValue
+        case .resumed(let record): return record.host.carrier.rawValue
         case .demo: return "demo"
+        }
+    }
+
+    /// The host to log in to, and whether it is a saved one (nil for the demo).
+    var login: (host: HostProfile, isSaved: Bool)? {
+        switch self {
+        case .host(let host): return (host, true)
+        case .quick(let host): return (host, false)
+        case .resumed(let record): return (record.host, record.isSavedHost)
+        case .demo: return nil
         }
     }
 }
@@ -52,20 +68,22 @@ final class SessionController: ObservableObject {
     let hostKeyPrompter: HostKeyPrompter
     let credentialPrompter: CredentialPrompter
     let progress: ConnectProgress
+    /// Looks after mosh sessions across suspension (SSH and the demo aren't attached).
+    let resume: ResumeCoordinator
     private let connector: HostConnector?
 
-    init(target: SessionTarget, carriers: CarrierConnectors = .live) {
+    init(target: SessionTarget, carriers: CarrierConnectors = .live, resume: ResumeCoordinator? = nil) {
         let hostKeyPrompter = HostKeyPrompter()
         let credentialPrompter = CredentialPrompter()
         let progress = ConnectProgress()
         self.hostKeyPrompter = hostKeyPrompter
         self.credentialPrompter = credentialPrompter
         self.progress = progress
+        let resume = resume ?? .shared
+        self.resume = resume
         let factory: TransportFactory
-        switch target {
-        case .host(let host), .quick(let host):
-            var isSaved = false
-            if case .host = target { isSaved = true }
+        switch target.login {
+        case .some((let host, let isSaved)):
             let connector = HostConnector(
                 carriers: carriers,
                 canSaveSecrets: isSaved,
@@ -75,7 +93,7 @@ final class SessionController: ObservableObject {
             connector.onStep = { progress.reached($0) }
             self.connector = connector
             factory = { size in try await connector.connect(host, size: size) }
-        case .demo:
+        case .none:
             let (connector, demoFactory) = Self.demoFactory(hostKeyPrompter: hostKeyPrompter,
                                                             credentialPrompter: credentialPrompter,
                                                             progress: progress)
@@ -85,6 +103,21 @@ final class SessionController: ObservableObject {
         session = TerminalSession(title: target.title, initialInput: LaunchOptions.typeOnStart,
                                   initialInputInterval: LaunchOptions.typeInterval,
                                   predictionMode: AppSettings.predictionMode(), factory: factory)
+        // Only mosh sessions can outlive the process; SSH ones aren't offered it.
+        if case .resumed(let record) = target {
+            resume.attach(session, context: ResumeContext(host: record.host, isSavedHost: record.isSavedHost,
+                                                          title: record.title), resuming: record)
+        } else if let login = target.login, login.host.carrier == .mosh {
+            resume.attach(session, context: ResumeContext(host: login.host, isSavedHost: login.isSaved, title: target.title))
+        }
+    }
+
+    /// What the resume failure card's buttons do.
+    var resumeActions: ResumeActions {
+        let session = session, resume = resume
+        return ResumeActions(retry: { resume.retry(session) },
+                             startFresh: { resume.startFresh(session) },
+                             keepForLater: { resume.keepForLater(session) })
     }
 
     func close() {
@@ -222,7 +255,8 @@ struct SessionView: View {
                        credentialPrompter: controller.credentialPrompter,
                        progress: controller.progress,
                        carrierLabel: target.carrierLabel,
-                       endpoint: target.endpoint) {
+                       endpoint: target.endpoint,
+                       resumeActions: controller.resumeActions) {
             let didRun = controller.session.hasRun
             controller.close()
             onClose(didRun)
@@ -241,11 +275,13 @@ private struct SessionContent: View {
     let progress: ConnectProgress
     let carrierLabel: String
     let endpoint: String?
+    let resumeActions: ResumeActions
     let close: () -> Void
 
     var body: some View {
         TerminalScreen(session: session, carrierLabel: carrierLabel, endpoint: endpoint, progress: progress,
                        inputEnabled: hostKeyPrompter.request == nil && credentialPrompter.request == nil,
+                       resumeActions: resumeActions,
                        onClose: close)
             .overlay {
                 if let request = hostKeyPrompter.request {

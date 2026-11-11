@@ -233,6 +233,10 @@ struct TerminalViewRepresentable: UIViewRepresentable {
             predictions?.invalidate()
         }
 
+        func screenPreview() -> ScreenPreview? {
+            view?.terminalContentSnapshot(region: .history(maximumScrollbackRows: -1)).map(ScreenPreview.init)
+        }
+
         // TerminalViewDelegate
         func send(source: TerminalView, data: ArraySlice<UInt8>) {
             session.userInput(Data(data))
