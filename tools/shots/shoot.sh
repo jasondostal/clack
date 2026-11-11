@@ -135,6 +135,12 @@ for P in $PALETTES; do
     # picked ~1 s in; Settings stays open, in the new colours.
     shoot settings-switched -debugSampleHosts YES -debugSettings YES -debugSelectTheme "$( [[ $P == a ]] && echo b || echo a )"
     shoot settings-xl -debugSampleHosts YES -debugSettings YES "${XL[@]}"
+    # iCloud sync (an in-memory store, never the real one): each status line, and the
+    # Keychain switch's confirmation.
+    for state in synced unavailable full off; do
+        shoot "sync-$state" -debugSampleHosts YES -debugSettings YES -debugSync "$state"
+    done
+    shoot sync-keychain-ask -debugSampleHosts YES -debugSettings YES -debugSync synced -debugSyncAsk on
 
     # --- Phase 2: terminal ---
     # Something on the clipboard so the paste key shows enabled.

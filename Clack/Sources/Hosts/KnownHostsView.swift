@@ -39,6 +39,11 @@ struct KnownHostsView: View {
         .alert("Couldn't forget", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(errorMessage ?? "") }
+        // A key trusted or forgotten on another device (iCloud sync) shows up in place.
+        .onReceive(NotificationCenter.default.publisher(for: KnownHostsStore.didChange, object: store)
+            .receive(on: RunLoop.main)) { _ in
+            if loaded { entries = store.all() }
+        }
         .task {
             entries = store.all()
             loaded = true

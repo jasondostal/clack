@@ -28,6 +28,7 @@ struct HostEditorView: View {
     @State private var carrier: Carrier = .ssh
     @State private var keys: [StoredKeyInfo] = []
     @State private var importingKey = false
+    @AppStorage(CredentialStore.synchronizesKey) private var keysSync = false
     @State private var errorMessage: String?
     @State private var saving = false
     @State private var loaded = false
@@ -210,7 +211,8 @@ struct HostEditorView: View {
                             HStack {
                                 Image(systemName: "key.horizontal")
                                     .foregroundStyle(p.textSecondary.color)
-                                Text(keys.first { $0.id == keyID }?.name ?? "Choose a key")
+                                Text(keys.first { $0.id == keyID }?.name
+                                     ?? (keyID != nil && loaded ? "Key missing on this iPhone" : "Choose a key"))
                                     .font(Typeface.mono(15, relativeTo: .body))
                                     .foregroundStyle(keyID == nil ? p.textTertiary.color : p.text.color)
                                     .lineLimit(1)
@@ -227,7 +229,10 @@ struct HostEditorView: View {
                             .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
                     }
                     if triedSave, let keyProblem { FieldProblem(text: keyProblem) }
-                    Text("Keys are stored in the Keychain on this device only.")
+                    Text(keyID != nil && loaded && !keys.contains { $0.id == keyID }
+                         ? "This host's key isn't on this iPhone: imported on another device, or deleted. Turn on Sync keys and passwords in Settings on both devices to bring it here, or pick another."
+                         : keysSync ? "Keys are stored in iCloud Keychain and sync to your devices."
+                                    : "Keys are stored in the Keychain on this device only.")
                         .font(.footnote)
                         .foregroundStyle(p.textSecondary.color)
                 }
@@ -235,7 +240,8 @@ struct HostEditorView: View {
                 PanelField(label: "Password", text: $password,
                             placeholder: hasSavedPassword ? "Saved (type to replace)" : "Optional",
                             secure: true, field: .password, focus: $focus,
-                            hint: "Stored in the Keychain on this device only. Leave empty to be asked each time.",
+                            hint: (keysSync ? "Stored in iCloud Keychain." : "Stored in the Keychain on this device only.")
+                                + " Leave empty to be asked each time.",
                             submit: submitLabel(.password)) { advance(from: .password) }
             }
         }

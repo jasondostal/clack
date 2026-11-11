@@ -13,6 +13,7 @@ struct KeyListView: View {
     @State private var importing = false
     @State private var errorMessage: String?
     @State private var confirmation: ConfirmationRequest?
+    @AppStorage(CredentialStore.synchronizesKey) private var keysSync = false
 
     var body: some View {
         PanelScaffold(title: "Keys", close: { dismiss() }) {
@@ -37,7 +38,9 @@ struct KeyListView: View {
                     .cardBackground()
                 }
             }
-            SectionNote("Keys are kept in the Keychain on this device only. They never sync and can't be read back out of Clack.",
+            SectionNote(keysSync
+                        ? "Keys are kept in iCloud Keychain and sync to your devices that have Sync keys and passwords on (Settings). They can't be read back out of Clack."
+                        : "Keys are kept in the Keychain on this device only. They don't sync (see Sync keys and passwords in Settings) and can't be read back out of Clack.",
                         symbol: "lock")
         }
         .sheet(isPresented: $importing) {
@@ -107,14 +110,17 @@ struct KeyListView: View {
     }
 
     /// What deleting a key does, naming the hosts that would be left without one.
-    static func deleteWarning(users: [String]) -> String {
+    /// `synced`: Sync keys and passwords is on, so the delete reaches every device.
+    static func deleteWarning(users: [String], synced: Bool = false) -> String {
+        let everywhere = synced ? " It's deleted from your other devices too (iCloud Keychain)." : ""
         switch users.count {
         case 0:
-            return "The private key is removed from this device. This can't be undone."
+            return (synced ? "The private key is removed from this device and your other devices (iCloud Keychain)."
+                           : "The private key is removed from this device.") + " This can't be undone."
         case 1:
-            return "\(users[0]) uses this key and won't be able to connect until you pick another key for it. This can't be undone."
+            return "\(users[0]) uses this key and won't be able to connect until you pick another key for it.\(everywhere) This can't be undone."
         default:
-            return "\(users.joined(separator: ", ")) use this key and won't be able to connect until you pick another key for them. This can't be undone."
+            return "\(users.joined(separator: ", ")) use this key and won't be able to connect until you pick another key for them.\(everywhere) This can't be undone."
         }
     }
 
@@ -122,7 +128,7 @@ struct KeyListView: View {
         let users = hostsUsing(key)
         confirmation = ConfirmationRequest(
             title: "Delete \u{201C}\(key.name)\u{201D}?",
-            message: Self.deleteWarning(users: users),
+            message: Self.deleteWarning(users: users, synced: keysSync),
             detailCaption: users.isEmpty ? nil : (users.count == 1 ? "Host left without a key" : "Hosts left without a key"),
             detail: users,
             confirmTitle: "Delete key", confirmSymbol: "trash", destructive: true,
@@ -260,7 +266,8 @@ struct KeyImportView: View {
 
     @ViewBuilder private var keyStatus: some View {
         if keyText.isEmpty {
-            SectionNote("Paste the whole private key file (id_ed25519, not the .pub). It's stored in the Keychain on this device only.")
+            SectionNote("Paste the whole private key file (id_ed25519, not the .pub). It's stored in "
+                        + (CredentialStore.shared.synchronizes ? "iCloud Keychain, and syncs to your devices." : "the Keychain on this device only."))
         } else if !looksValid {
             FieldProblem(text: "That isn't an OpenSSH private key. It should start with -----BEGIN OPENSSH PRIVATE KEY-----.")
         } else {
