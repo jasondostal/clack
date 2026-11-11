@@ -290,7 +290,9 @@ final class FakeMoshServer {
 ///   pw         password prompt (no echo) until Enter
 ///   vi         full-screen editor: i = insert, ESC = leave insert, :q Enter = quit
 ///   slow       echo of the next line's characters arrives 400 ms late
-///   bg         150 ms later prints a job notice and redraws the line (like bash)
+///   bg [N]     N ms (150) later prints a job notice and redraws the line (like bash)
+///   jump N     N ms later moves the cursor elsewhere (row 12, col 30)
+///   rewrite N  N ms later redraws the line with "!!" after it (over cells we predict)
 ///   seq N      prints N numbered lines
 ///   ec<Tab>    completes to "echo "
 ///   ^U         kills the line
@@ -303,7 +305,7 @@ final class FakeShell {
     private var mode: Mode = .shell
     private var viCol = 0
     private var slowEcho = false
-    private var timed: [(at: UInt64, bytes: Data)] = []
+    private var timed: [(at: UInt64, bytes: () -> Data)] = []
     private var pendingEscape: [UInt8] = []
 
     let prompt = "$ "
@@ -327,14 +329,15 @@ final class FakeShell {
 
     func tick(now: UInt64) -> Data {
         var out = Data()
+        timed.sort { $0.at < $1.at }
         while let first = timed.first, first.at <= now {
-            out.append(first.bytes)
             timed.removeFirst()
+            out.append(first.bytes())
         }
         return out
     }
 
-    func nextWake(now: UInt64) -> UInt64? { timed.first?.at }
+    func nextWake(now: UInt64) -> UInt64? { timed.map(\.at).min() }
 
     func input(_ bytes: Data, now: UInt64) -> Data {
         var out = ""
@@ -352,7 +355,8 @@ final class FakeShell {
             out += handle(escape: "ESC")
         }
         if slowEcho && mode == .shell && !out.isEmpty && !out.contains("\r\n") {
-            timed.append((now + 400, Data(out.utf8)))
+            let delayed = Data(out.utf8)
+            timed.append((now + 400, { delayed }))
             return Data()
         }
         return Data(out.utf8)
@@ -455,14 +459,24 @@ final class FakeShell {
             mode = .password
             return "Password: "
         case "vi"?:
+            // Like mosh-server: the client never sees the alternate screen, only redraws.
             mode = .vi
             viCol = 0
-            return "\u{1b}[?1049h" + viScreen()
+            return viScreen()
         case "slow"?:
             slowEcho = true
             return prompt
         case "bg"?:
-            timed.append((now + 150, Data(("\r\n[1]+  Done\r\n" + prompt).utf8)))
+            let delay = words.count > 1 ? UInt64(words[1]) ?? 150 : 150
+            timed.append((now + delay, { [unowned self] in Data(("\r\n[1]+  Done\r\n" + self.prompt + String(self.line)).utf8) }))
+            return prompt
+        case "jump"?:
+            let delay = words.count > 1 ? UInt64(words[1]) ?? 150 : 150
+            timed.append((now + delay, { Data("\u{1b}[12;30H".utf8) }))
+            return prompt
+        case "rewrite"?:
+            let delay = words.count > 1 ? UInt64(words[1]) ?? 150 : 150
+            timed.append((now + delay, { [unowned self] in Data(("\r\u{1b}[K" + self.prompt + String(self.line) + "!!\u{8}\u{8}").utf8) }))
             return prompt
         case "seq"?:
             let n = words.count > 1 ? Int(words[1]) ?? 1 : 1
@@ -490,7 +504,7 @@ final class FakeShell {
             if byte == 0x0d {
                 viColon = false
                 mode = .shell
-                return "\u{1b}[?1049l\r\n" + prompt
+                return "\u{1b}[H\u{1b}[2J" + prompt
             }
             return ""
         }

@@ -320,6 +320,8 @@ final class HostScreens {
     /// The first difference between two terminals, by everything diffs depend on.
     static func firstDifference(_ a: Terminal, _ aModes: TerminalModes, _ b: Terminal, _ bModes: TerminalModes) -> String? {
         guard a.cols == b.cols, a.rows == b.rows else { return "size \(a.cols)x\(a.rows) vs \(b.cols)x\(b.rows)" }
+        // mosh-server never switches the client's buffer; if something did, we cannot copy it.
+        if a.isCurrentBufferAlternate != b.isCurrentBufferAlternate { return "alternate buffer" }
         for row in 0..<a.rows {
             for col in 0..<a.cols where cell(a, col, row) != cell(b, col, row) {
                 return "cell \(col),\(row): \(cell(a, col, row)) vs \(cell(b, col, row))"

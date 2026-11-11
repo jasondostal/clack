@@ -259,8 +259,12 @@ final class PredictionEngine {
         return PredictionOverlay(cells: cells, cursor: cursor, afterOutput: afterOutput)
     }
 
-    /// Frames of predictions currently in the overlay (tests check none is echo-acked).
-    var pendingFrames: [UInt64] { run.map { $0.cells.values.map(\.frame) } ?? [] }
+    /// Pending predictions, for tests: position, text, the user state their input
+    /// travels in, and whether the cell held an earlier prediction of ours.
+    var debugCells: [(row: Int, col: Int, text: String, frame: UInt64, overwrites: Bool)] {
+        guard let run else { return [] }
+        return run.cells.map { (run.row, $0.key, $0.value.text, $0.value.frame, $0.value.allowed.count > 1) }
+    }
 
     // MARK: Prediction
 

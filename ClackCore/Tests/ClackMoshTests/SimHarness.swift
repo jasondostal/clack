@@ -91,6 +91,7 @@ final class SimHarness {
     func send(_ bytes: Data) {
         lastInputFrame = client.session.nextUserStateNum
         apply(client.userInput(bytes, now: now))
+        onStep?(self)
     }
 
     func resize(cols: Int, rows: Int) {
@@ -204,6 +205,43 @@ final class SimHarness {
     var serverScreen: String { Self.screenText(server.referenceScreen(initialCols: cols, initialRows: rows)) }
     var appScreen: String { Self.screenText(app) }
     var mirrorScreen: String { Self.screenText(client.screens.display) }
+
+    // MARK: Prediction invariants
+
+    /// What is wrong with the overlay the app would draw right now, if anything:
+    /// every shown prediction must still be pending (the server has not answered for its
+    /// input), on the row the truth cursor is on, over a cell the truth still shows
+    /// blank (unless it overwrites an earlier prediction of ours).
+    func predictionViolations() -> [String] {
+        guard outputEvents >= overlay.afterOutput else { return [] }
+        var out: [String] = []
+        let cursor = truthCursor
+        let echo = client.predictor.echoAck
+        let pending = client.predictor.debugCells
+        for cell in overlay.cells {
+            guard let p = pending.first(where: { $0.row == cell.row && $0.col == cell.col && $0.text == cell.text }) else {
+                out.append("t=\(now) shown but not pending: \(cell)")
+                continue
+            }
+            if p.frame <= echo { out.append("t=\(now) shown after the server answered: \(cell) frame \(p.frame) echo ack \(echo)") }
+            if cell.row != cursor.y { out.append("t=\(now) shown on row \(cell.row), cursor on \(cursor.y)") }
+            let truth = Array(truthRow(cell.row))[cell.col]
+            if cell.text != " " && truth != " " && !p.overwrites {
+                out.append("t=\(now) \(cell.text.debugDescription) shown over \(String(truth).debugDescription) at \(cell.col),\(cell.row)")
+            }
+        }
+        if let c = overlay.cursor, c.row != cursor.y { out.append("t=\(now) cursor override on row \(c.row), truth row \(cursor.y)") }
+        return out
+    }
+
+    /// Records invariant violations after every step.
+    func watchPredictions() -> ViolationLog {
+        let log = ViolationLog()
+        onStep = { h in log.items += h.predictionViolations() }
+        return log
+    }
+
+    final class ViolationLog { var items: [String] = [] }
 
     /// Waits for everything typed to be echo-acked and the link to go quiet.
     func settle(limit: UInt64 = 30_000) {
