@@ -1,8 +1,9 @@
 import SwiftUI
 import UIKit
 
-/// Imported private keys: list, import, delete. A panel in the app's style: X
-/// closes, Import opens the import panel, each key's trash asks before deleting and
+/// Private keys: list, generate, import, delete. A panel in the app's style: X
+/// closes, New opens the generate panel, Import the import panel; a key opens its
+/// panel (public key to copy or share); each key's trash asks before deleting and
 /// names the hosts that use it.
 struct KeyListView: View {
     @Environment(\.dismiss) private var dismiss
@@ -11,21 +12,23 @@ struct KeyListView: View {
     @State private var keys: [StoredKeyInfo] = []
     @State private var loaded = false
     @State private var importing = false
+    @State private var generating = false
+    @State private var shown: StoredKeyInfo?
     @State private var errorMessage: String?
     @State private var confirmation: ConfirmationRequest?
     @AppStorage(CredentialStore.synchronizesKey) private var keysSync = false
 
     var body: some View {
         PanelScaffold(title: "Keys", close: { dismiss() }) {
-            Button { importing = true } label: { Label("Import", systemImage: "plus") }
+            Button { generating = true } label: { Label("New", systemImage: "plus") }
                 .buttonStyle(KeycapButtonStyle(kind: .primary, compact: true))
                 .padding(.trailing, Space.s)
-                .accessibilityLabel("Import a key")
+                .accessibilityLabel("New key")
         } content: {
             if keys.isEmpty {
                 if loaded {
                     EmptyCard(symbol: "key.horizontal", title: "No keys yet",
-                              message: "Import an OpenSSH private key by pasting it. Hosts can then sign in with it instead of a password.")
+                              message: "Make a key on this iPhone with New, or import an OpenSSH private key by pasting it. Hosts can then sign in with it instead of a password.")
                 }
             } else {
                 PanelSection("Private keys") {
@@ -38,13 +41,27 @@ struct KeyListView: View {
                     .cardBackground()
                 }
             }
-            SectionNote(keysSync
-                        ? "Keys are kept in iCloud Keychain and sync to your devices that have Sync keys and passwords on (Settings). They can't be read back out of Clack."
-                        : "Keys are kept in the Keychain on this device only. They don't sync (see Sync keys and passwords in Settings) and can't be read back out of Clack.",
+            HStack {
+                Button { importing = true } label: { Label("Import a private key", systemImage: "square.and.arrow.down") }
+                    .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+                Spacer(minLength: 0)
+            }
+            SectionNote((keysSync
+                        ? "Keys are kept in iCloud Keychain and sync to your devices that have Sync keys and passwords on (Settings)."
+                        : "Keys are kept in the Keychain on this device only. They don't sync (see Sync keys and passwords in Settings).")
+                        + " Secure Enclave keys never leave this device and never sync. Private keys can't be read back out of Clack; tap a key for its public key.",
                         symbol: "lock")
         }
         .sheet(isPresented: $importing) {
             KeyImportView(initialText: debugImportText) { keys.append($0); sort() }
+                .environment(\.palette, p)
+        }
+        .sheet(isPresented: $generating) {
+            KeyGenerateView(startChoice: debugGenerate.choice, autoGenerate: debugGenerate.generate) { keys.append($0); sort() }
+                .environment(\.palette, p)
+        }
+        .sheet(item: $shown) { key in
+            KeyDetailView(key: key, users: hostsUsing(key), synced: keysSync && !key.kind.isDeviceBound) { delete(key) }
                 .environment(\.palette, p)
         }
         .confirmationPanel($confirmation)
@@ -56,12 +73,27 @@ struct KeyListView: View {
             loaded = true
             #if DEBUG
             if LaunchOptions.keyImport != nil { importing = true }
+            if LaunchOptions.keyGenerate != nil { generating = true }
+            if let name = LaunchOptions.keyDetail { shown = keys.first { $0.name == name } }
             if let name = LaunchOptions.keyDelete, let key = keys.first(where: { $0.name == name }) {
                 try? await Task.sleep(nanoseconds: 400_000_000)
                 confirmDelete(key)
             }
             #endif
         }
+    }
+
+    private var debugGenerate: (choice: KeyGenerateView.KeyChoice?, generate: Bool) {
+        #if DEBUG
+        switch LaunchOptions.keyGenerate {
+        case "ed25519": return (.ed25519, true)
+        case "enclave": return (.enclave, true)
+        case "enclave-form": return (.enclave, false)
+        default: return (nil, false)
+        }
+        #else
+        return (nil, false)
+        #endif
     }
 
     private var debugImportText: String {
@@ -79,23 +111,26 @@ struct KeyListView: View {
     private func row(_ key: StoredKeyInfo) -> some View {
         let users = hostsUsing(key)
         return HStack(alignment: .center, spacing: Space.m) {
-            Image(systemName: "key.horizontal.fill")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(p.accent.color)
-                .frame(width: 32, height: 32)
-                .background(RoundedRectangle(cornerRadius: Radius.badge + 2, style: .continuous).fill(p.raised.color))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: Space.xxs) {
-                Text(key.name)
-                    .font(Typeface.mono(15, .medium, relativeTo: .body))
-                    .foregroundStyle(p.text.color)
-                    .lineLimit(2)
-                Text(users.isEmpty ? "Not used by any host" : "Used by " + users.joined(separator: ", "))
-                    .font(.footnote)
-                    .foregroundStyle(users.isEmpty ? p.textTertiary.color : p.textSecondary.color)
-                    .fixedSize(horizontal: false, vertical: true)
+            Button { shown = key } label: {
+                HStack(alignment: .center, spacing: Space.m) {
+                    KeyGlyph(kind: key.kind)
+                    VStack(alignment: .leading, spacing: Space.xxs) {
+                        Text(key.name)
+                            .font(Typeface.mono(15, .medium, relativeTo: .body))
+                            .foregroundStyle(p.text.color)
+                            .lineLimit(2)
+                        KeyKindLabel(kind: key.kind)
+                        Text(users.isEmpty ? "Not used by any host" : "Used by " + users.joined(separator: ", "))
+                            .font(.footnote)
+                            .foregroundStyle(users.isEmpty ? p.textTertiary.color : p.textSecondary.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .multilineTextAlignment(.leading)
+                .contentShape(Rectangle())
             }
-            Spacer(minLength: 0)
+            .buttonStyle(.plain)
             Button { confirmDelete(key) } label: { Image(systemName: "trash") }
                 .buttonStyle(IconButtonStyle())
                 .accessibilityLabel("Delete \(key.name)")
@@ -106,12 +141,24 @@ struct KeyListView: View {
         .padding(.vertical, Space.s)
         .frame(minHeight: 60)
         .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { shown = key }
+        .accessibilityAction(named: "Show public key") { shown = key }
         .accessibilityAction(named: "Delete") { confirmDelete(key) }
     }
 
     /// What deleting a key does, naming the hosts that would be left without one.
     /// `synced`: Sync keys and passwords is on, so the delete reaches every device.
-    static func deleteWarning(users: [String], synced: Bool = false) -> String {
+    /// `deviceBound`: a Secure Enclave key, which nothing can bring back.
+    static func deleteWarning(users: [String], synced: Bool = false, deviceBound: Bool = false) -> String {
+        if deviceBound {
+            let gone = "This key exists only in this device's Secure Enclave: once deleted it can't be recovered, and no backup or other device has it."
+            switch users.count {
+            case 0: return gone + " Servers that trust it will need a new key."
+            case 1: return gone + " \(users[0]) uses it and won't be able to connect until you pick another key for it."
+            default: return gone + " \(users.joined(separator: ", ")) use it and won't be able to connect until you pick another key for them."
+            }
+        }
         let everywhere = synced ? " It's deleted from your other devices too (iCloud Keychain)." : ""
         switch users.count {
         case 0:
@@ -125,14 +172,20 @@ struct KeyListView: View {
     }
 
     private func confirmDelete(_ key: StoredKeyInfo) {
-        let users = hostsUsing(key)
-        confirmation = ConfirmationRequest(
+        confirmation = Self.deleteRequest(key: key, users: hostsUsing(key), synced: keysSync) { delete(key) }
+    }
+
+    /// The "Delete key?" card, for the list and the key's own panel.
+    static func deleteRequest(key: StoredKeyInfo, users: [String], synced: Bool,
+                              confirm: @escaping () -> Void) -> ConfirmationRequest {
+        let deviceBound = key.kind.isDeviceBound
+        return ConfirmationRequest(
             title: "Delete \u{201C}\(key.name)\u{201D}?",
-            message: Self.deleteWarning(users: users, synced: keysSync),
+            message: deleteWarning(users: users, synced: synced && !deviceBound, deviceBound: deviceBound),
             detailCaption: users.isEmpty ? nil : (users.count == 1 ? "Host left without a key" : "Hosts left without a key"),
             detail: users,
             confirmTitle: "Delete key", confirmSymbol: "trash", destructive: true,
-            confirm: { delete(key) })
+            confirm: confirm)
     }
 
     private func hostsUsing(_ key: StoredKeyInfo) -> [String] {
@@ -316,10 +369,10 @@ struct KeyPicker: View {
             Menu {
                 ForEach(keys) { key in
                     Button { keyID = key.id } label: {
-                        if key.id == keyID { Label(key.name, systemImage: "checkmark") } else { Text(key.name) }
+                        if key.id == keyID { Label(key.menuTitle, systemImage: "checkmark") } else { Text(key.menuTitle) }
                     }
                 }
-                if keys.isEmpty { Text("No keys imported yet") }
+                if keys.isEmpty { Text("No keys yet") }
             } label: {
                 HStack {
                     Image(systemName: "key.horizontal")
@@ -340,4 +393,9 @@ struct KeyPicker: View {
             if problem { FieldProblem(text: "Choose a key, or sign in with a password.") }
         }
     }
+}
+
+extension StoredKeyInfo {
+    /// The key's name in a key menu; device-bound keys say so.
+    var menuTitle: String { kind.isDeviceBound ? name + " \u{00B7} Secure Enclave" : name }
 }

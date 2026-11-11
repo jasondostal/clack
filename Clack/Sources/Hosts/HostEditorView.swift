@@ -191,7 +191,7 @@ struct HostEditorView: View {
             ChoiceTiles(options: [
                 .init(value: false, title: "Password", detail: "Saved on this device, or asked for each time.",
                       symbol: "ellipsis.rectangle"),
-                .init(value: true, title: "Key", detail: "An OpenSSH private key imported into Clack.",
+                .init(value: true, title: "Key", detail: "A key made on this iPhone or imported into Clack.",
                       symbol: "key.horizontal"),
             ], selection: $usesKey)
             if usesKey {
@@ -203,10 +203,10 @@ struct HostEditorView: View {
                         Menu {
                             ForEach(keys) { key in
                                 Button { keyID = key.id } label: {
-                                    if key.id == keyID { Label(key.name, systemImage: "checkmark") } else { Text(key.name) }
+                                    if key.id == keyID { Label(key.menuTitle, systemImage: "checkmark") } else { Text(key.menuTitle) }
                                 }
                             }
-                            if keys.isEmpty { Text("No keys imported yet") }
+                            if keys.isEmpty { Text("No keys yet (make one in Keys)") }
                         } label: {
                             HStack {
                                 Image(systemName: "key.horizontal")
@@ -231,6 +231,8 @@ struct HostEditorView: View {
                     if triedSave, let keyProblem { FieldProblem(text: keyProblem) }
                     Text(keyID != nil && loaded && !keys.contains { $0.id == keyID }
                          ? "This host's key isn't on this iPhone: imported on another device, or deleted. Turn on Sync keys and passwords in Settings on both devices to bring it here, or pick another."
+                         : keys.first(where: { $0.id == keyID })?.kind.isDeviceBound == true
+                         ? "This key is in this iPhone's Secure Enclave, so this host can sign in with it from this iPhone only."
                          : keysSync ? "Keys are stored in iCloud Keychain and sync to your devices."
                                     : "Keys are stored in the Keychain on this device only.")
                         .font(.footnote)
