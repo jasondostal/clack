@@ -12,7 +12,7 @@ import ClackTransport
 /// - ecdsa-sha2-nistp256 / nistp384 / nistp521
 ///
 /// Not supported (each fails with a specific `authFailed` message):
-/// - RSA: swift-nio-ssh has no RSA keys or signatures at all (see the lane report).
+/// - RSA: Apple's swift-nio-ssh has no RSA keys or signatures, and no API to add a key type.
 /// - chacha20-poly1305 encrypted files, FIDO `sk-*` keys, PEM/PKCS#8 files.
 enum PrivateKeyParser {
     struct Failure: Error, Equatable, CustomStringConvertible {

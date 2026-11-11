@@ -250,7 +250,7 @@ final class SessionLifecycle: SessionSink, @unchecked Sendable {
             } else if let first = failures.value {
                 error = ErrorText.sessionError(first)
             } else {
-                // Kept as it was; arguably connectionLost (see the lane report).
+                // Arguably connectionLost: the session was established. Kept for compatibility.
                 error = TransportError.connectFailed("The connection closed unexpectedly.")
             }
             continuation.yield(.closed(error))

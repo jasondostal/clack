@@ -49,6 +49,8 @@ struct TestServer {
 ///   CLACK_TEST_LOCAL_SSHD_PID    — pid of the listening `sshd -D` (per-connection processes are its children)
 ///   CLACK_TEST_LOCAL_SSHD_KEY    — unencrypted private key in its authorized_keys
 ///   CLACK_TEST_LOCAL_SSHD_USER   — login name (default: the current user)
+///   CLACK_TEST_LOCAL_SSHD_RSA_ONLY_PORT — optional second local sshd whose only HostKey is RSA
+///   CLACK_TEST_LOCAL_SSHD_KBD_ONLY_PORT — optional local sshd offering only keyboard-interactive
 /// Never point this at a shared server. A non-root sshd only logs in its own user; run e.g.
 ///   /usr/sbin/sshd -D -e -f <config>   with Port, ListenAddress 127.0.0.1, HostKey,
 ///   AuthorizedKeysFile, PidFile, UsePAM no, StrictModes no and PerSourcePenalties no.

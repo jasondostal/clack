@@ -44,4 +44,44 @@ final class LocalSSHDTests: XCTestCase {
         XCTAssertTrue(message.contains("stopped responding"), message)
         XCTAssertLessThan(elapsed, 4, "2 missed at 0.5 s: declared on the third tick")
     }
+
+    /// A server with only an RSA host key fails with a message naming what it offered.
+    /// Needs CLACK_TEST_LOCAL_SSHD_RSA_ONLY_PORT: a second local sshd whose only HostKey is RSA.
+    func testRSAOnlyHostKeyServerFailsClearly() async throws {
+        guard let port = ProcessInfo.processInfo.environment["CLACK_TEST_LOCAL_SSHD_RSA_ONLY_PORT"].flatMap(Int.init) else {
+            throw XCTSkip("set CLACK_TEST_LOCAL_SSHD_RSA_ONLY_PORT to run")
+        }
+        let profile = HostProfile(name: "rsa-only", hostname: "127.0.0.1", port: port, username: NSUserName(), auth: .password)
+        let seen = Counter()
+        do {
+            _ = try await SSHCommand.run(
+                host: profile, credential: .password("unused"), knownHostKey: nil,
+                validateHostKey: { _, _ in seen.increment(); return true }, command: "true"
+            )
+            XCTFail("should not connect")
+        } catch TransportError.connectFailed(let message) {
+            XCTAssertTrue(message.hasPrefix("The server only offers rsa-sha2-512, rsa-sha2-256"), message)
+            XCTAssertTrue(message.contains("RSA is not supported yet"), message)
+        }
+        XCTAssertEqual(seen.count, 0, "negotiation fails before any host key is presented")
+    }
+
+    /// keyboard-interactive is not implemented (swift-nio-ssh has no support for it), so a
+    /// server offering only that must fail with an explanation, not hang or say "wrong password".
+    /// Needs CLACK_TEST_LOCAL_SSHD_KBD_ONLY_PORT: a local sshd with UsePAM yes,
+    /// KbdInteractiveAuthentication yes, PasswordAuthentication no, PubkeyAuthentication no.
+    func testKeyboardInteractiveOnlyServerFailsClearly() async throws {
+        guard let port = ProcessInfo.processInfo.environment["CLACK_TEST_LOCAL_SSHD_KBD_ONLY_PORT"].flatMap(Int.init) else {
+            throw XCTSkip("set CLACK_TEST_LOCAL_SSHD_KBD_ONLY_PORT to run")
+        }
+        let profile = HostProfile(name: "kbd-only", hostname: "127.0.0.1", port: port, username: NSUserName(), auth: .password)
+        await assertThrows(.authFailed("The server does not accept password authentication (it accepts: nothing this client supports, e.g. keyboard-interactive only).")) {
+            _ = try await withTimeout(20, "connect") {
+                try await SSHCommand.run(
+                    host: profile, credential: .password("unused"), knownHostKey: nil,
+                    validateHostKey: acceptAnyHostKey(), command: "true"
+                )
+            }
+        }
+    }
 }

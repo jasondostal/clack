@@ -99,6 +99,7 @@ final class SSHConnection: @unchecked Sendable {
         let hostKeyDelegate = HostKeyDelegate(known: knownHostKey, validator: validateHostKey, handshake: handshake)
         let authDelegate = UserAuthDelegate(username: host.username, offer: offer, onAttempt: hooks.onAuthAttempt)
         let keepalive = Keepalive(options: options, failures: failures)
+        let kexInit = KexInitBox()
 
         let bootstrap = ClientBootstrap(group: loop)
             .connectTimeout(.seconds(15))
@@ -108,7 +109,7 @@ final class SSHConnection: @unchecked Sendable {
                 channel.eventLoop.makeCompletedFuture {
                     let config = SSHClientConfiguration(userAuthDelegate: authDelegate, serverAuthDelegate: hostKeyDelegate)
                     let ssh = NIOSSHHandler(role: .client(config), allocator: channel.allocator, inboundChildChannelInitializer: nil)
-                    try channel.pipeline.syncOperations.addHandler(InboundActivityHandler(keepalive: keepalive))
+                    try channel.pipeline.syncOperations.addHandler(InboundActivityHandler(keepalive: keepalive, kexInit: kexInit))
                     try channel.pipeline.syncOperations.addHandler(ssh)
                     try channel.pipeline.syncOperations.addHandler(
                         ConnectionHandler(handshake: handshake, failures: failures, keepalive: keepalive)
@@ -139,6 +140,10 @@ final class SSHConnection: @unchecked Sendable {
             channel.close(promise: nil)
             if Task.isCancelled || error is CancellationError { throw TransportError.connectFailed("Cancelled.") }
             if let error = error as? TransportError { throw error }
+            if let ssh = error as? NIOSSHError, ssh.type == .keyExchangeNegotiationFailure,
+               let mismatch = kexInit.value?.mismatchDescription {
+                throw TransportError.connectFailed(mismatch)
+            }
             throw TransportError.connectFailed(ErrorText.protocolFailure(error))
         }
     }
@@ -434,22 +439,6 @@ final class Keepalive: @unchecked Sendable {
 
     private static func format(_ seconds: Double) -> String {
         seconds == seconds.rounded() ? String(Int(seconds)) : String(format: "%.1f", seconds)
-    }
-}
-
-/// First handler on the TCP channel: any bytes from the server prove it is alive.
-final class InboundActivityHandler: ChannelInboundHandler {
-    typealias InboundIn = ByteBuffer
-    typealias InboundOut = ByteBuffer
-    private let keepalive: Keepalive
-
-    init(keepalive: Keepalive) {
-        self.keepalive = keepalive
-    }
-
-    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        keepalive.noteActivity()
-        context.fireChannelRead(data)
     }
 }
 
