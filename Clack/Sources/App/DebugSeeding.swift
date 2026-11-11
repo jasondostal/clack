@@ -18,6 +18,12 @@ enum DebugSeeding {
                 HostProfile(name: "pi", hostname: "raspberrypi.local", username: "pi", auth: .password),
             ]
             for host in samples { try? hosts.save(host) }
+            // Reached through "build box" as its jump host, with a port forward.
+            let grafana = HostProfile(name: "grafana", hostname: "metrics.internal", username: "ops", auth: .password,
+                                      jumpHostID: samples[0].id,
+                                      forwards: [PortForward(localPort: 3000, destinationHost: "localhost", destinationPort: 3000,
+                                                             label: "grafana")])
+            try? hosts.save(grafana)
             // Last-connected times for the cards: minutes, a day, days, never.
             let now = Date()
             for (host, ago) in zip(samples, [4.0 * 60, 26 * 3600, nil, 5 * 86400] as [TimeInterval?]) {
