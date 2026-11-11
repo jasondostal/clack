@@ -4,22 +4,37 @@
 //
 // -T runs the command without a terminal (SSHCommand): stdout and stderr stay separate,
 // nothing is translated, and the exit status is the command's.
+//
+//   clack-cli ls  [-p port] [-i keyfile] user@host [remote-dir]
+//   clack-cli get [-p port] [-i keyfile] user@host remote-file [local-file]
+//   clack-cli put [-p port] [-i keyfile] user@host local-file [remote-path]
+//
+// ls/get/put use SFTP (ClackSFTP) over the same login. Relative remote paths are
+// relative to the login directory.
 // Without -i it tries ~/.ssh/id_ed25519 then ~/.ssh/id_ecdsa, else asks for a password.
 // Host keys are trusted on first use and remembered in ~/.config/clack/known_hosts.
 
 import Darwin
 import Foundation
+import ClackSFTP
 import ClackSSH
 import ClackTransport
 
 // MARK: - Arguments
 
 func usage() -> Never {
-    FileHandle.standardError.write(Data("usage: clack-cli user@host [-p port] [-i keyfile] [-T] [command ...]\n".utf8))
+    FileHandle.standardError.write(Data("""
+    usage: clack-cli user@host [-p port] [-i keyfile] [-T] [command ...]
+           clack-cli ls|get|put [-p port] [-i keyfile] user@host [paths ...]
+
+    """.utf8))
     exit(2)
 }
 
 var args = Array(CommandLine.arguments.dropFirst())
+/// ls, get or put: an SFTP operation instead of a shell.
+let fileCommand: String? = args.first.flatMap { ["ls", "get", "put"].contains($0) ? $0 : nil }
+if fileCommand != nil { args.removeFirst() }
 var port = 22
 var keyPath: String?
 var noTerminal = false
@@ -222,6 +237,74 @@ let profile = HostProfile(
     startupCommand: commandWords.isEmpty ? nil : commandWords.joined(separator: " ")
 )
 let credential = loadCredential()
+
+if let fileCommand {
+    await runFileCommand(fileCommand, operands: commandWords)
+}
+
+/// ls / get / put over SFTP, then exit.
+func runFileCommand(_ command: String, operands: [String]) async -> Never {
+    var plain = profile
+    plain.startupCommand = nil
+    let sftp: SFTPClient
+    do {
+        sftp = try await SFTPClient.connect(host: plain, credential: credential, knownHostKey: loadKnownHost(),
+                                            validateHostKey: validator)
+    } catch {
+        fail(describe(error))
+    }
+    func absolute(_ path: String) async throws -> String {
+        path.hasPrefix("/") ? path : try await sftp.realPath(path.isEmpty ? "." : path)
+    }
+    let started = Date()
+    @Sendable func report(_ progress: TransferProgress) {
+        let total = progress.total.map { " of \($0)" } ?? ""
+        FileHandle.standardError.write(Data("\r\(progress.completed)\(total) bytes".utf8))
+    }
+    func done(_ bytes: UInt64) {
+        let seconds = max(Date().timeIntervalSince(started), 0.001)
+        FileHandle.standardError.write(Data(String(format: "\r%llu bytes in %.1f s (%.1f MB/s)\n", bytes, seconds,
+                                                   Double(bytes) / seconds / 1_000_000).utf8))
+    }
+    do {
+        switch command {
+        case "ls":
+            guard operands.count <= 1 else { usage() }
+            let directory = try await absolute(operands.first ?? ".")
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyyy-MM-dd HH:mm"
+            for entry in try await sftp.list(directory).sorted(by: { $0.name < $1.name }) {
+                let kind = entry.kind == .directory ? "d" : entry.kind == .symlink ? "l" : "-"
+                let date = entry.modified.map { formatter.string(from: $0) } ?? "?"
+                let size = entry.size.map(String.init) ?? "?"
+                print("\(kind)\(entry.permissionString ?? "?????????") \(size.leftPad(12)) \(date) \(entry.name)")
+            }
+        case "get":
+            guard (1...2).contains(operands.count) else { usage() }
+            let remote = try await absolute(operands[0])
+            let local = URL(fileURLWithPath: operands.count == 2 ? operands[1] : RemotePath.name(of: remote))
+            done(try await sftp.download(remote, to: local, progress: report))
+        default:
+            guard (1...2).contains(operands.count) else { usage() }
+            let local = URL(fileURLWithPath: (operands[0] as NSString).expandingTildeInPath)
+            var remote = operands.count == 2 ? operands[1] : local.lastPathComponent
+            remote = remote.hasPrefix("/") ? remote : RemotePath.join(try await sftp.realPath("."), remote)
+            if (try? await sftp.stat(remote))?.kind == .directory {
+                remote = RemotePath.join(remote, local.lastPathComponent)
+            }
+            done(try await sftp.upload(from: local, to: remote, progress: report))
+        }
+    } catch {
+        await sftp.close()
+        fail(describe(error))
+    }
+    await sftp.close()
+    exit(0)
+}
+
+extension String {
+    func leftPad(_ width: Int) -> String { count >= width ? self : String(repeating: " ", count: width - count) + self }
+}
 
 if noTerminal {
     guard !commandWords.isEmpty else { usage() }
