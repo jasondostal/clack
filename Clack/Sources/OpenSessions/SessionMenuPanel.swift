@@ -43,9 +43,11 @@ struct SessionMenuOverlay: View {
     let files: (() -> Void)?
     let end: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     var body: some View {
         GeometryReader { geometry in
+            let compact = verticalSizeClass == .compact
             ZStack(alignment: .bottom) {
                 if menu.isOpen {
                     Color.black.opacity(0.45)
@@ -54,7 +56,8 @@ struct SessionMenuOverlay: View {
                         .accessibilityHidden(true)
                         .transition(.opacity)
                     SessionMenuPanel(menu: menu, manager: manager, current: current, files: files, end: end,
-                                     listHeight: min(340, max(120, geometry.size.height - 300)))
+                                     compact: compact,
+                                     listHeight: min(340, max(112, geometry.size.height - (compact ? 150 : 300))))
                         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
             }
@@ -70,8 +73,11 @@ private struct SessionMenuPanel: View {
     let current: SessionController
     let files: (() -> Void)?
     let end: () -> Void
+    /// Landscape: the actions in one row, so the list keeps its room.
+    var compact = false
     let listHeight: CGFloat
     @Environment(\.palette) private var p
+    @Environment(\.dynamicTypeSize) private var typeSize
     @AccessibilityFocusState private var titleFocused: Bool
     @State private var rowsHeight: CGFloat = 0
 
@@ -145,35 +151,51 @@ private struct SessionMenuPanel: View {
         .overlay(alignment: .bottom) { Rectangle().fill(p.stroke.color.opacity(0.7)).frame(height: 1) }
     }
 
+    private var filesButton: some View {
+        Button { files?() } label: {
+            Label("Files", systemImage: "folder").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+        .disabled(files == nil)
+        .accessibilityHint("Browses the files on \(current.title)")
+    }
+
+    private var newSessionButton: some View {
+        Button {
+            menu.close(keyboardBack: false)
+            manager.open(current.target.freshLogin, newSession: true)
+        } label: {
+            Label("New session", systemImage: "plus.square.on.square").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+        .disabled(isFull)
+        .accessibilityHint("Opens another session to the same host")
+    }
+
+    private var endButton: some View {
+        Button(action: end) {
+            Label(SessionManager.isLive(current) ? "End session" : "Close session", systemImage: "stop.circle")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(KeycapButtonStyle(kind: .destructive, compact: true))
+    }
+
     private var actions: some View {
         VStack(alignment: .leading, spacing: Space.s) {
-            Text(current.title)
-                .font(Typeface.mono(12, .semibold, relativeTo: .caption))
-                .foregroundStyle(p.textSecondary.color)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .accessibilityLabel("This session, \(current.title)")
-            AdaptiveStack(spacing: Space.s) {
-                Button { files?() } label: {
-                    Label("Files", systemImage: "folder").frame(maxWidth: .infinity)
-                }
-                .disabled(files == nil)
-                .accessibilityHint("Browses the files on \(current.title)")
-                Button {
-                    menu.close(keyboardBack: false)
-                    manager.open(current.target.freshLogin, newSession: true)
-                } label: {
-                    Label("New session", systemImage: "plus.square.on.square").frame(maxWidth: .infinity)
-                }
-                .disabled(isFull)
-                .accessibilityHint("Opens another session to the same host")
+            if !compact {
+                Text(current.title)
+                    .font(Typeface.mono(12, .semibold, relativeTo: .caption))
+                    .foregroundStyle(p.textSecondary.color)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .accessibilityLabel("This session, \(current.title)")
             }
-            .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
-            Button(action: end) {
-                Label(SessionManager.isLive(current) ? "End session" : "Close session", systemImage: "stop.circle")
-                    .frame(maxWidth: .infinity)
+            if compact && !typeSize.isAccessibilitySize {
+                HStack(spacing: Space.s) { filesButton; newSessionButton; endButton }
+            } else {
+                AdaptiveStack(spacing: Space.s) { filesButton; newSessionButton }
+                endButton
             }
-            .buttonStyle(KeycapButtonStyle(kind: .destructive, compact: true))
             if isFull {
                 Text(SessionManager.fullMessage)
                     .font(.footnote)
@@ -182,8 +204,8 @@ private struct SessionMenuPanel: View {
             }
         }
         .padding(.horizontal, Space.l)
-        .padding(.top, Space.m)
-        .padding(.bottom, Space.l)
+        .padding(.top, compact ? Space.s : Space.m)
+        .padding(.bottom, compact ? Space.m : Space.l)
     }
 }
 

@@ -181,7 +181,7 @@ struct TerminalScreen: View {
                 if othersNeedingAttention > 0 {
                     AttentionBadge(count: othersNeedingAttention)
                         .fixedSize()
-                        .offset(x: 5, y: -6)
+                        .offset(x: 5, y: -4)
                 }
             }
             .frame(height: 40)

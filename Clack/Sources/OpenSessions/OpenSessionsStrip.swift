@@ -83,9 +83,10 @@ struct OpenSessionCard: View {
                     Text(summary.title)
                         .font(.body.weight(.semibold))
                         .foregroundStyle(p.text.color)
-                        .lineLimit(1)
+                        .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                         .truncationMode(.middle)
-                    CarrierBadge(label: summary.carrier)
+                    // At accessibility sizes the badge would squeeze the name to a few letters.
+                    if !typeSize.isAccessibilitySize { CarrierBadge(label: summary.carrier) }
                     Spacer(minLength: Space.xl)
                 }
                 preview
