@@ -32,10 +32,10 @@ final class PredictionGateTests: XCTestCase {
         XCTAssertEqual(visible(gate), "a", "keeps the previous one")
         gate.outputFed()
         gate.frameRendered()
-        XCTAssertEqual(visible(gate), "a", "one output is not enough")
+        XCTAssertNil(visible(gate), "one output is not enough, and the previous one was for the screen before it")
         gate.outputFed()
         XCTAssertFalse(gate.isSettled)
-        XCTAssertEqual(visible(gate), "a", "fed but not drawn yet")
+        XCTAssertNil(visible(gate), "fed but not drawn yet")
         gate.frameRendered()
         XCTAssertEqual(visible(gate), "ab")
     }
@@ -48,7 +48,28 @@ final class PredictionGateTests: XCTestCase {
         gate.received(prediction("x", after: 2))
         XCTAssertEqual(visible(gate), "x")
         gate.received(prediction("old", after: 1))
-        XCTAssertEqual(visible(gate), "old", "received last = newest; it is valid, so it wins")
+        XCTAssertNil(visible(gate), "received last = newest, but it was made for an earlier screen")
+    }
+
+    /// An overlay is for exactly one screen: once a later output has been drawn, it is
+    /// not drawn again, even before the overlay for that later screen has arrived.
+    func testOverlayIsNeverDrawnOverALaterScreen() {
+        var gate = PredictionGate()
+        gate.received(prediction("ab", after: 0))
+        XCTAssertEqual(visible(gate), "ab")
+        gate.outputFed()
+        XCTAssertEqual(visible(gate), "ab", "the next screen is fed but not drawn: what is on screen is still screen 0")
+        gate.frameRendered()
+        XCTAssertNil(visible(gate), "screen 1 is drawn and its overlay has not arrived")
+        gate.received(prediction("abc", after: 1))
+        XCTAssertEqual(visible(gate), "abc")
+        gate.outputFed()
+        gate.frameRendered()
+        XCTAssertNil(visible(gate))
+        gate.received(prediction("abcd", after: 3))
+        XCTAssertNil(visible(gate), "made for a screen not drawn yet")
+        gate.outputFed(); gate.frameRendered()
+        XCTAssertEqual(visible(gate), "abcd")
     }
 
     func testNewestValidOneWinsAndOlderPendingAreSuperseded() {
@@ -220,6 +241,75 @@ final class PredictionPaintTests: XCTestCase {
         XCTAssertEqual(paint.cells[2].foreground, .black)
         XCTAssertEqual(paint.cells[2].background, .white)
         XCTAssertNil(paint.cursor)
+    }
+
+    /// A mid-line insert shifts the rest of the line right: each shifted character
+    /// keeps the colours of the cell it came from, and replaces what is on screen.
+    func testShiftedCharactersKeepTheirOwnAttributes() {
+        // "a" plain, "B" bold red (1;31), "c" inverse; the user inserts "x" before "B".
+        let screen = [[cell("a"), cell("B", sgr: "1;31"), cell("c", sgr: "7"), cell("")]]
+        let p = EchoPrediction(cells: [.init(row: 0, col: 1, text: "x", flagged: false),
+                                       .init(row: 0, col: 2, text: "B", flagged: false,
+                                             styleFrom: .init(row: 0, col: 1)),
+                                       .init(row: 0, col: 3, text: "c", flagged: false,
+                                             styleFrom: .init(row: 0, col: 2))],
+                               cursor: .init(row: 0, col: 2), afterOutput: 0, afterResizes: 0)
+        let paint = PredictionPaint.make(p, screen: screen, metrics: metrics, style: style(),
+                                         caretColor: .green, caretTextColor: .black, focused: true)
+        XCTAssertEqual(paint.cells.map(\.text), ["x", "B", "c"])
+        XCTAssertEqual(paint.cells[0].foreground, .white, "typed: from its left neighbour, plain")
+        XCTAssertFalse(paint.cells[0].font.fontDescriptor.symbolicTraits.contains(.traitBold))
+        XCTAssertEqual(paint.cells[1].foreground, style().palette[9], "shifted B keeps bold red, not c's inverse")
+        XCTAssertTrue(paint.cells[1].font.fontDescriptor.symbolicTraits.contains(.traitBold))
+        XCTAssertEqual(paint.cells[1].background, .black)
+        XCTAssertEqual(paint.cells[2].foreground, .black, "shifted c keeps its inverse, not B's red")
+        XCTAssertEqual(paint.cells[2].background, .white)
+        XCTAssertEqual(paint.cells[1].rect, CGRect(x: 16, y: 0, width: 8, height: 16), "over the visible c")
+        XCTAssertEqual(paint.cursor?.text, "B", "the predicted character under the cursor")
+    }
+
+    /// A deletion pulls the line left; the vacated last cell is predicted blank (" "),
+    /// painted with its background over the character still on screen.
+    func testBlankCellReplacesAVisibleCharacter() {
+        let screen = [[cell("a"), cell("b", sgr: "44"), cell("c", sgr: "44")]]
+        let p = EchoPrediction(cells: [.init(row: 0, col: 1, text: "c", flagged: false, styleFrom: .init(row: 0, col: 2)),
+                                       .init(row: 0, col: 2, text: " ", flagged: false)],
+                               cursor: nil, afterOutput: 0, afterResizes: 0)
+        var blueStyle = style()
+        let blue = UIColor(red: 0, green: 0, blue: 1, alpha: 1)
+        blueStyle.palette[4] = blue
+        let paint = PredictionPaint.make(p, screen: screen, metrics: metrics, style: blueStyle,
+                                         caretColor: .green, caretTextColor: .black, focused: true)
+        XCTAssertEqual(paint.cells.count, 2)
+        XCTAssertEqual(paint.cells[1].text, " ")
+        XCTAssertEqual(paint.cells[1].background, blue, "blank, in the background of the cell to its left")
+        // Drawn: the blank cell is filled with its background and no glyph, so the "c"
+        // underneath is covered.
+        let view = PredictionOverlayView(frame: CGRect(x: 0, y: 0, width: 24, height: 16))
+        view.paint = paint
+        let renderer = UIGraphicsImageRenderer(size: view.bounds.size, format: { let f = UIGraphicsImageRendererFormat(); f.scale = 1; return f }())
+        let image = renderer.image { _ in view.draw(view.bounds) }
+        let pixel = Self.pixel(image, x: 20, y: 8)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        blue.getRed(&r, green: &g, blue: &b, alpha: &a)
+        XCTAssertEqual(pixel.r, r, accuracy: 0.02)
+        XCTAssertEqual(pixel.g, g, accuracy: 0.02)
+        XCTAssertEqual(pixel.b, b, accuracy: 0.02)
+        XCTAssertEqual(pixel.a, 1, accuracy: 0.02, "opaque: whatever SwiftTerm drew there is hidden")
+    }
+
+    private static func pixel(_ image: UIImage, x: Int, y: Int) -> (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat) {
+        guard let cg = image.cgImage, let data = cg.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else {
+            return (0, 0, 0, 0)
+        }
+        let offset = y * cg.bytesPerRow + x * (cg.bitsPerPixel / 8)
+        let info = cg.bitmapInfo
+        let alphaFirst = [CGImageAlphaInfo.premultipliedFirst, .first, .noneSkipFirst].contains(cg.alphaInfo)
+        let little = info.contains(.byteOrder32Little)
+        var c = (0..<4).map { CGFloat(bytes[offset + $0]) / 255 }
+        if little { c.reverse() }
+        if alphaFirst { c = [c[1], c[2], c[3], c[0]] }
+        return (c[0], c[1], c[2], c[3])
     }
 
     func testCursorBlockShowsWhatIsUnderIt() {

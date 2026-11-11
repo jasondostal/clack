@@ -13,6 +13,8 @@ struct TerminalScreen: View {
     var progress: ConnectProgress? = nil
     /// False while something modal (e.g. a host key question) is over the terminal.
     var inputEnabled = true
+    /// The buttons of the card shown when a suspended session can't be resumed.
+    var resumeActions: ResumeActions? = nil
     var onClose: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -35,6 +37,7 @@ struct TerminalScreen: View {
         switch session.state {
         case .idle, .connecting: return .connecting
         case .running: return session.stalledSince == nil ? .live : .stalled
+        case .suspended, .resuming: return .reconnecting
         case .ended(let failure): return failure == nil ? .ended : .failed
         }
     }
@@ -56,6 +59,7 @@ struct TerminalScreen: View {
                                           hideKeyInRow: hideKeyInRow)
                     .padding(.horizontal, 3)
                     .overlay(alignment: .top) { linkBanner }
+                    .overlay(alignment: .top) { reconnectingBanner }
                     .overlay(alignment: .top) { sizeReadout }
                     .overlay { overlay }
             }
@@ -309,9 +313,30 @@ struct TerminalScreen: View {
         }
     }
 
+    /// "Reconnecting · away 3 min" over the session's last screen while it resumes, in the
+    /// stalled banner's colours: the screen is real but not live yet. No touches taken.
+    @ViewBuilder private var reconnectingBanner: some View {
+        if session.state == .resuming || session.state == .suspended {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                Label(LinkHealth.reconnectingText(suspendedSince: session.suspendedSince, now: context.date),
+                      systemImage: "arrow.triangle.2.circlepath")
+                    .font(Typeface.mono(12, .medium, relativeTo: .caption))
+                    .foregroundStyle(p.stalled.color)
+                    .padding(.horizontal, Space.m)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(p.surface.color))
+                    .overlay(Capsule().strokeBorder(p.stalled.color.opacity(0.45), lineWidth: 1))
+            }
+            .padding(.top, Space.s)
+            .allowsHitTesting(false)
+            .transition(.opacity)
+            .accessibilityAddTraits(.updatesFrequently)
+        }
+    }
+
     @ViewBuilder private var overlay: some View {
         switch session.state {
-        case .idle, .running:
+        case .idle, .running, .suspended, .resuming:
             EmptyView()
         case .connecting where inputEnabled:
             if let progress {
@@ -324,6 +349,18 @@ struct TerminalScreen: View {
             }
         case .connecting:
             EmptyView()
+        case .ended where session.resumeIssue != nil && resumeActions != nil:
+            if let issue = session.resumeIssue, let actions = resumeActions {
+                ResumeIssueCard(title: session.title, endpoint: endpoint, issue: issue,
+                                retry: actions.retry, startFresh: actions.startFresh,
+                                back: {
+                                    // "Hosts" keeps a session that may still be there; one
+                                    // that is gone has nothing left to keep.
+                                    if issue.kind == .unreachable { actions.keepForLater() }
+                                    onClose()
+                                })
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
         case .ended(let failure):
             EndedCard(title: session.title, endpoint: endpoint, failure: failure,
                       ran: session.lastRunDuration,
@@ -336,13 +373,14 @@ struct TerminalScreen: View {
 enum LinkHealth {
     /// What the bar's glyph shows. Each state has its own shape, not only its colour.
     enum State: Equatable {
-        case connecting, live, stalled, ended, failed
+        case connecting, live, stalled, reconnecting, ended, failed
 
         var spoken: String {
             switch self {
             case .connecting: return "Connecting"
             case .live: return "Link live"
             case .stalled: return "Link stalled"
+            case .reconnecting: return "Reconnecting to the session"
             case .ended: return "Session ended"
             case .failed: return "Connection failed"
             }
@@ -354,6 +392,16 @@ enum LinkHealth {
         "No contact for " + duration(max(0, Int(now.timeIntervalSince(since))))
     }
 
+    /// "Reconnecting", "Reconnecting · away 3 min", "Reconnecting · away 2 h 05 min".
+    static func reconnectingText(suspendedSince since: Date?, now: Date) -> String {
+        guard let since else { return "Reconnecting" }
+        let seconds = max(0, Int(now.timeIntervalSince(since)))
+        if seconds < 60 { return "Reconnecting" }
+        if seconds < 3600 { return "Reconnecting · away \(seconds / 60) min" }
+        if seconds < 86_400 { return "Reconnecting · away " + duration(seconds) }
+        return "Reconnecting · away \(seconds / 86_400) d"
+    }
+
     /// "40 s", "2 min 05 s", "1 h 03 min".
     static func duration(_ seconds: Int) -> String {
         if seconds < 60 { return "\(seconds) s" }
@@ -363,7 +411,8 @@ enum LinkHealth {
 }
 
 /// The session bar's link health: a filled dot (live), a dashed ring (connecting), a
-/// triangle (stalled), a square (ended), a cross (failed).
+/// triangle (stalled), circling arrows (reconnecting to a suspended session, in the
+/// stalled colour), a square (ended), a cross (failed).
 struct LinkHealthGlyph: View {
     let state: LinkHealth.State
     @Environment(\.palette) private var p
@@ -378,6 +427,10 @@ struct LinkHealthGlyph: View {
                     .frame(width: 10, height: 10)
             case .stalled:
                 Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(p.stalled.color)
+            case .reconnecting:
+                Image(systemName: "arrow.triangle.2.circlepath")
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(p.stalled.color)
             case .ended:
@@ -556,6 +609,88 @@ private struct EndedCard: View {
             .padding(.bottom, Space.gutter)
         }
     }
+}
+
+/// A suspended session couldn't be resumed: what happened in plain words, and the ways
+/// on. Unreachable: try again, start fresh, or back to the hosts (where it stays listed).
+/// Gone: log in again, or back.
+private struct ResumeIssueCard: View {
+    @Environment(\.palette) private var p
+    let title: String
+    let endpoint: String?
+    let issue: ResumeIssue
+    let retry: () -> Void
+    let startFresh: () -> Void
+    let back: () -> Void
+
+    private var unreachable: Bool { issue.kind == .unreachable }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Color.black.opacity(0.35)
+            VStack(alignment: .leading, spacing: Space.l) {
+                Label {
+                    Text(issue.title)
+                } icon: {
+                    Image(systemName: unreachable ? "wifi.exclamationmark" : "xmark.octagon.fill")
+                        .foregroundStyle(unreachable ? p.stalled.color : p.error.color)
+                }
+                .font(.headline)
+                .foregroundStyle(unreachable ? p.text.color : p.error.color)
+                Text(endpoint.map { title + "  ·  " + $0 } ?? title)
+                    .font(Typeface.mono(13, relativeTo: .footnote))
+                    .foregroundStyle(p.textSecondary.color)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(issue.message)
+                    .font(.footnote)
+                    .foregroundStyle(p.text.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(Space.m)
+                    .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(p.canvas.color))
+                if unreachable {
+                    Button(action: retry) {
+                        Label("Try again", systemImage: "arrow.triangle.2.circlepath").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(KeycapButtonStyle(kind: .primary))
+                    AdaptiveStack {
+                        Button(action: back) {
+                            Label("Hosts", systemImage: "chevron.left").frame(maxWidth: .infinity)
+                        }
+                        Button(action: startFresh) {
+                            Label("Start fresh", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
+                        }
+                    }
+                    .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+                } else {
+                    AdaptiveStack {
+                        Button(action: back) {
+                            Label("Hosts", systemImage: "chevron.left").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(KeycapButtonStyle(kind: .secondary))
+                        Button(action: startFresh) {
+                            Label("Log in again", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(KeycapButtonStyle(kind: .primary))
+                    }
+                }
+            }
+            .padding(Space.xl)
+            .frame(maxWidth: 440)
+            .background(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).fill(p.surface.color))
+            .overlay(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).strokeBorder(p.stroke.color, lineWidth: 1))
+            .padding(.horizontal, Space.gutter)
+            .padding(.bottom, Space.gutter)
+        }
+    }
+}
+
+/// What the resume failure card's buttons do (the resume coordinator, in the app).
+struct ResumeActions {
+    var retry: @MainActor () -> Void
+    var startFresh: @MainActor () -> Void
+    var keepForLater: @MainActor () -> Void
 }
 
 /// The session bar's predictive-echo bolt. Each state has its own shape, not only its

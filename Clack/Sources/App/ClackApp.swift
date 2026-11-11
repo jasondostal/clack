@@ -34,6 +34,7 @@ struct ClackApp: App {
                 .environmentObject(activity)
                 .environmentObject(theme)
                 .environmentObject(sync)
+                .environmentObject(ResumeCoordinator.shared)
                 .environment(\.palette, theme.palette)
                 .preferredColorScheme(.dark)
                 .tint(theme.palette.accent.color)
@@ -44,6 +45,7 @@ struct ClackApp: App {
 struct RootView: View {
     @EnvironmentObject private var hosts: HostStore
     @EnvironmentObject private var activity: HostActivityStore
+    @EnvironmentObject private var resume: ResumeCoordinator
     @State private var activeSession: SessionTarget?
     @State private var panel: HostListView.Panel?
     @State private var saveOffer: HostProfile?
@@ -54,6 +56,7 @@ struct RootView: View {
             .fullScreenCover(item: $activeSession) { target in
                 SessionView(target: target, onRunning: {
                 if case .host(let host) = target { activity.markConnected(host.id) }
+                if case .resumed(let record) = target, record.isSavedHost { activity.markConnected(record.host.id) }
             }) { didRun in
                     // A quick-connect session that worked: offer to save the host.
                     if case .quick(let host) = target, didRun { saveOffer = host }
@@ -66,6 +69,10 @@ struct RootView: View {
     private func applyLaunchOptions() async {
         guard !didApplyLaunchOptions else { return }
         didApplyLaunchOptions = true
+        ResumeLifecycle.install(resume)
+        // A mosh session iOS ended the app under comes back as it was (ResumeCoordinator).
+        let reopen = LaunchOptions.noAutoResume ? nil : resume.sessionToReopenAtLaunch()
+        resume.loadStored()
         #if DEBUG
         await DebugSeeding.apply(to: hosts, activity: activity)
         if LaunchOptions.landscape,
@@ -94,7 +101,9 @@ struct RootView: View {
                                     username: address.username, auth: .password)
         }
         #endif
-        if LaunchOptions.demo {
+        if let reopen {
+            activeSession = .resumed(reopen)
+        } else if LaunchOptions.demo {
             activeSession = .demo
         } else if let name = LaunchOptions.openHost {
             if let host = hosts.host(matching: name) {

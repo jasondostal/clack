@@ -13,10 +13,14 @@ protocol TerminalOutputSink: AnyObject {
     /// What `visiblePrediction` returns may have changed (an overlay arrived, a resize
     /// went out, a new transport started); redraw the overlay when it is safe to.
     func predictionsChanged()
+    /// The live screen (no scrollback), to show again in a fresh terminal after a cold
+    /// launch while a suspended session reconnects. nil if there is nothing to copy.
+    func screenPreview() -> ScreenPreview?
 }
 
 extension TerminalOutputSink {
     func predictionsChanged() {}
+    func screenPreview() -> ScreenPreview? { nil }
 }
 
 /// One terminal session's lifecycle, driven only through `TerminalTransport`:
@@ -30,6 +34,12 @@ final class TerminalSession: ObservableObject {
         case idle
         case connecting
         case running
+        /// Frozen for a later resume (the app went to the background); the terminal keeps
+        /// showing the last screen. Only over a `ResumableTransport`.
+        case suspended
+        /// Continuing a suspended session: the last screen stays up until the server
+        /// answers, then the transport redraws it (starting with a reset) and goes on.
+        case resuming
         /// `failure` nil = clean exit.
         case ended(failure: String?)
     }
@@ -53,6 +63,17 @@ final class TerminalSession: ObservableObject {
     private(set) var hasRun = false
     /// How long the last run lasted, once it has ended (the ended card).
     @Published private(set) var lastRunDuration: TimeInterval?
+    /// Since when the session has been suspended (shown while it reconnects).
+    @Published private(set) var suspendedSince: Date?
+    /// Why a resume failed, in the user's terms; shown instead of the ended card.
+    @Published private(set) var resumeIssue: ResumeIssue?
+    /// The user is closing the session (X, Cancel, leaving the screen): told the state it
+    /// was in, before anything changes. The resume coordinator ends a suspended session
+    /// properly and deletes what was stored for it.
+    var onUserClose: (@MainActor (State) -> Void)?
+    /// A run ended (the remote side exited, the link failed, or the user closed it);
+    /// not called when the session was suspended.
+    var onRunEnded: (@MainActor (Error?) -> Void)?
     private var runStartedAt: Date?
     let title: String
 
@@ -70,6 +91,19 @@ final class TerminalSession: ObservableObject {
     private var attempt = 0
     /// Which predicted echo to draw, against what has been fed and drawn.
     private var predictionGate = PredictionGate()
+    /// A preview to draw once the terminal has its real size: SwiftTerm's view starts as
+    /// a 1x1 grid, and a screen fed into that is clipped to one cell for good.
+    private var pendingPreview: ScreenPreview?
+    /// Waiting for the first size (a resume prepared before the terminal laid out).
+    private var sizeWaiters: [CheckedContinuation<TerminalSize?, Never>] = []
+    /// True while `suspend()` waits for the transport: its event stream ends with the
+    /// suspension, which is not the end of the session.
+    private var suspending = false
+    /// The stream ended (for another reason) while a suspend was in flight.
+    private var endedWhileSuspending: (attempt: Int, error: Error?)?
+    /// Typed while reconnecting; sent once the session is running again.
+    private var inputWhileResuming = Data()
+    static let maxInputWhileResuming = 4096
 
     private enum Write {
         case bytes(Data)
@@ -112,6 +146,13 @@ final class TerminalSession: ObservableObject {
 
     func attach(_ sink: TerminalOutputSink) {
         self.sink = sink
+        drawPendingPreview()
+    }
+
+    private func drawPendingPreview() {
+        guard let preview = pendingPreview, let sink, let size else { return }
+        pendingPreview = nil
+        sink.feed(preview.bytes(fittingRows: size.rows))
     }
 
     /// The terminal view's size in cells. The first report starts the session.
@@ -119,10 +160,14 @@ final class TerminalSession: ObservableObject {
         guard newSize.cols > 1, newSize.rows > 1 else { return }
         guard newSize != size else { return }
         size = newSize
+        drawPendingPreview()
+        let waiters = sizeWaiters
+        sizeWaiters = []
+        waiters.forEach { $0.resume(returning: newSize) }
         switch state {
         case .idle: connect()
         case .running: sendResize(newSize)
-        case .connecting, .ended: break
+        case .connecting, .suspended, .resuming, .ended: break
         }
     }
 
@@ -212,18 +257,31 @@ final class TerminalSession: ObservableObject {
 
     /// Bytes the terminal emulator wants to send (keys, paste, mouse reports).
     func userInput(_ bytes: Data) {
+        if state == .resuming, resumeIssue == nil {
+            // Held for the session it is reconnecting to (bounded: a stuck key is not a paste).
+            if inputWhileResuming.count + bytes.count <= Self.maxInputWhileResuming { inputWhileResuming.append(bytes) }
+            return
+        }
         guard state == .running else { return }
         writer?.yield(.bytes(bytes))
     }
 
     func reconnect() {
         guard case .ended = state else { return }
+        resumeIssue = nil
+        suspendedSince = nil
         sink?.feed(Data("\r\n\u{1b}[2m[reconnecting]\u{1b}[0m\r\n".utf8))
         connect()
     }
 
     /// User ended the session (close button, leaving the screen).
     func disconnect() {
+        onUserClose?(state)
+        let waiters = sizeWaiters
+        sizeWaiters = []
+        waiters.forEach { $0.resume(returning: nil) }
+        inputWhileResuming = Data()
+        pendingPreview = nil
         connectTask?.cancel()
         connectTask = nil
         writer?.finish()
@@ -236,8 +294,125 @@ final class TerminalSession: ObservableObject {
         stalledSince = nil
         endPredictions()
         if case .ended = state { return }
+        let wasRunning = state == .running
         noteRunEnded()
+        suspendedSince = nil
         state = .ended(failure: nil)
+        if wasRunning { onRunEnded?(nil) }
+    }
+
+    // MARK: Suspend and resume
+
+    /// True while running over a transport that can be suspended.
+    var canSuspend: Bool { state == .running && transport is ResumableTransport }
+
+    /// The running transport, if it can be suspended (for the synchronous last-moment
+    /// suspend when the app is terminated; the session itself is not updated then).
+    var resumableTransport: ResumableTransport? { state == .running ? transport as? ResumableTransport : nil }
+
+    /// The live screen, to show again after a cold launch.
+    func screenPreview() -> ScreenPreview? { sink?.screenPreview() }
+
+    /// Freezes the running session for a later resume (see `ResumableTransport`). The
+    /// terminal keeps its screen; the state becomes `.suspended`. Throws, leaving the
+    /// session running, if the transport can't be suspended or refuses.
+    func suspend(at date: Date = Date()) async throws -> ResumeTicket {
+        guard state == .running, let resumable = transport as? ResumableTransport else { throw NotResumable() }
+        let current = attempt
+        suspending = true
+        let ticket: ResumeTicket
+        do {
+            ticket = try await resumable.suspendForResume()
+        } catch {
+            suspending = false
+            // Still running, unless the stream ended for another reason meanwhile.
+            if let ended = endedWhileSuspending {
+                endedWhileSuspending = nil
+                if ended.attempt == attempt { finishRun(closedError: ended.error) }
+            }
+            throw error
+        }
+        suspending = false
+        endedWhileSuspending = nil
+        if attempt == current {
+            attempt += 1
+            writer?.finish()
+            writer = nil
+            transport = nil
+            stalledSince = nil
+            heldStall = nil
+            endPredictions()
+            suspendedSince = date
+            state = .suspended
+        }
+        return ticket
+    }
+
+    /// Marks the session as about to continue a suspended one, before the terminal has
+    /// reported a size (so it doesn't log in instead). `preview` (a cold launch: the
+    /// terminal is fresh) is drawn meanwhile.
+    func prepareToResume(preview: ScreenPreview?, suspendedAt: Date?) {
+        resumeIssue = nil
+        stalledSince = nil
+        lastRunDuration = nil
+        if let suspendedAt { suspendedSince = suspendedAt }
+        state = .resuming
+        pendingPreview = preview
+        drawPendingPreview()
+    }
+
+    /// How `resume(using:)` ended, when it did not throw.
+    enum ResumeOutcome: Equatable {
+        /// Running again.
+        case running
+        /// The user closed the session before a transport was asked for: the session is
+        /// still suspended at the server.
+        case closedBeforeContact
+        /// The user closed the session while the transport was being made; it came and
+        /// has been closed (the session is over at the server).
+        case closedAfterContact
+    }
+
+    /// Continues a suspended session in this terminal with a transport from `factory`
+    /// (given the terminal's size, once it has one). Throws what `factory` threw, leaving
+    /// the session ended (unless the user closed it meanwhile); the caller then says why
+    /// with `showResumeIssue`.
+    @discardableResult
+    func resume(using factory: @escaping TransportFactory) async throws -> ResumeOutcome {
+        if state != .resuming { prepareToResume(preview: nil, suspendedAt: nil) }
+        attempt += 1
+        let current = attempt
+        guard let size = await firstSize(), attempt == current else { return .closedBeforeContact }
+        let transport: any TerminalTransport
+        do {
+            transport = try await factory(size)
+        } catch {
+            guard attempt == current else { throw error }
+            inputWhileResuming = Data()
+            state = .ended(failure: Self.describe(error))
+            throw error
+        }
+        guard attempt == current else {
+            await transport.close()
+            return .closedAfterContact
+        }
+        suspendedSince = nil
+        run(transport, attempt: current)
+        let typed = inputWhileResuming
+        inputWhileResuming = Data()
+        if !typed.isEmpty { writer?.yield(.bytes(typed)) }
+        return .running
+    }
+
+    /// Says why the last resume failed (the session is ended; the card shows it).
+    func showResumeIssue(_ issue: ResumeIssue) {
+        resumeIssue = issue
+        if case .ended = state {} else { state = .ended(failure: issue.message) }
+    }
+
+    private func firstSize() async -> TerminalSize? {
+        if let size { return size }
+        return await withCheckedContinuation { sizeWaiters.append($0) }
     }
 
     // MARK: -
@@ -346,16 +521,26 @@ final class TerminalSession: ObservableObject {
                 }
             }
             guard let self, self.attempt == current else { return }
-            self.writer?.finish()
-            self.writer = nil
-            self.transport = nil
-            self.stalledSince = nil
-            self.endPredictions()
             // A stream that finishes without `.closed` is treated as a clean exit.
             let error: Error? = closedError ?? nil
-            self.noteRunEnded()
-            self.state = .ended(failure: error.map(Self.describe))
+            if self.suspending {
+                // Most likely the suspension itself; `suspend()` decides.
+                self.endedWhileSuspending = (current, error)
+                return
+            }
+            self.finishRun(closedError: error)
         }
+    }
+
+    private func finishRun(closedError error: Error?) {
+        writer?.finish()
+        writer = nil
+        transport = nil
+        stalledSince = nil
+        endPredictions()
+        noteRunEnded()
+        state = .ended(failure: error.map(Self.describe))
+        onRunEnded?(error)
     }
 
     private func noteRunEnded() {

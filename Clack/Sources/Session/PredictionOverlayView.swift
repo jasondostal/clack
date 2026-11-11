@@ -183,22 +183,29 @@ struct PredictionPaint {
     var cursor: Cursor?
 
     /// Builds the paint for `prediction` over `screen` (the live rows, row 0 first).
-    /// Each predicted cell takes the attributes of the cell to its left (the cell
-    /// itself at column 0), as the predicting transport asks.
+    /// A typed character takes the attributes of the cell to its left (the cell itself
+    /// at column 0); a character shifted along the line by a mid-line insertion or
+    /// deletion keeps those of the cell it came from (`styleFrom`), as the predicting
+    /// transport asks. Every cell is painted over whatever the terminal shows there
+    /// (its background first), so a predicted cell can replace a visible character,
+    /// and " " paints the cell blank.
     static func make(_ prediction: EchoPrediction, screen: [[TerminalCellSnapshot]],
                      metrics: TerminalCellMetrics, style: TerminalCellStyle,
                      caretColor: UIColor, caretTextColor: UIColor, focused: Bool) -> PredictionPaint {
         func attribute(row: Int, col: Int) -> Attribute {
             guard row >= 0, row < screen.count else { return Attribute.empty }
             let line = screen[row]
-            let source = col > 0 ? col - 1 : col
-            guard source >= 0, source < line.count else { return Attribute.empty }
-            return line[source].attribute
+            guard col >= 0, col < line.count else { return Attribute.empty }
+            return line[col].attribute
+        }
+        func source(of cell: EchoPrediction.Cell) -> Attribute {
+            if let from = cell.styleFrom { return attribute(row: from.row, col: from.col) }
+            return attribute(row: cell.row, col: cell.col > 0 ? cell.col - 1 : cell.col)
         }
         var paint = PredictionPaint()
         var predictedText: [Int: [Int: String]] = [:]
         for cell in prediction.cells {
-            let resolved = style.resolve(attribute(row: cell.row, col: cell.col))
+            let resolved = style.resolve(source(of: cell))
             paint.cells.append(Cell(rect: metrics.cellRect(row: cell.row, col: cell.col),
                                     baselineY: metrics.baselineY(row: cell.row),
                                     text: cell.text, font: resolved.font,
