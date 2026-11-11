@@ -406,7 +406,8 @@ final class AppLockTests: XCTestCase {
     // MARK: Per device
 
     func testTheLockSettingsDoNotSync() {
-        for key in [AppSettings.appLockKey, AppSettings.appLockGraceKey] {
+        for key in [AppSettings.appLockKey, AppSettings.appLockGraceKey,
+                    AppSettings.notifyOnBellKey, AppSettings.bellHapticKey, AppSettings.bellFlashKey] {
             XCTAssertNil(SyncedSettings.setting(key), "\(key) must stay on this device")
         }
     }

@@ -108,6 +108,8 @@ struct TerminalViewRepresentable: UIViewRepresentable {
         var predictions: PredictionPresenter?
 
         private var keyboardWanted: Bool?
+        /// What the program set as the window title (OSC 0/2), for bell notifications.
+        private var terminalTitle: String?
         private var pinchStartSize: CGFloat = TerminalFontSize.standard
 
         init(session: TerminalSession, controls: TerminalControls) {
@@ -250,7 +252,9 @@ struct TerminalViewRepresentable: UIViewRepresentable {
                 pixelWidth: Int(bounds.width * scale), pixelHeight: Int(bounds.height * scale)))
         }
 
-        func setTerminalTitle(source: TerminalView, title: String) {}
+        func setTerminalTitle(source: TerminalView, title: String) { terminalTitle = title }
+        /// The terminal bell: feedback on screen, a notification out of sight (SessionBell).
+        func bell(source: TerminalView) { SessionBell.shared.ring(from: session, terminalTitle: terminalTitle, view: view) }
         func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
             controls.workingDirectory = directory
         }

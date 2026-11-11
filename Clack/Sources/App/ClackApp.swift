@@ -12,6 +12,7 @@ struct ClackApp: App {
     @StateObject private var lock = AppLock.shared
 
     init() {
+        BellNotifications.install()
         #if DEBUG
         if LaunchOptions.freshHosts {
             for file in ["hosts.json", "host-activity.json"] {

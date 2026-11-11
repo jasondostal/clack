@@ -86,10 +86,11 @@ struct AppLockSettingsSection: View {
 
 #if DEBUG
 extension SettingsView {
-    /// -debugSettingsSection lock: Settings opens scrolled to that section.
+    /// -debugSettingsSection lock|bell: Settings opens scrolled to that section.
     static var debugSection: String? {
         switch UserDefaults.standard.string(forKey: "debugSettingsSection") {
         case "lock": return AppLockSettingsSection.id
+        case "bell": return BellSettingsSection.id
         default: return nil
         }
     }
