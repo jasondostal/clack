@@ -50,7 +50,9 @@ final class FileBrowserController: ObservableObject {
     let progress = ConnectProgress()
     private var connector: HostConnector?
 
-    init(target: FilesTarget, open: @escaping FilesOpen = FilesConnectors.live,
+    /// `handoff`: opened from a live session (its typed secret, its working directory,
+    /// whether the host is saved). nil from the hosts list.
+    init(target: FilesTarget, handoff: FilesHandoff? = nil, open: @escaping FilesOpen = FilesConnectors.live,
          credentials: (any CredentialSource)? = nil, knownHosts: KnownHostsStore = .shared) {
         self.target = target
         let hostKeyPrompter = self.hostKeyPrompter
@@ -61,23 +63,24 @@ final class FileBrowserController: ObservableObject {
             let connector = HostConnector(
                 credentials: credentials ?? CredentialStore.shared,
                 knownHosts: knownHosts,
-                canSaveSecrets: true,
+                canSaveSecrets: handoff?.canSaveSecrets ?? true,
                 askHostKey: { await hostKeyPrompter.ask($0) },
                 askSecret: { await credentialPrompter.ask($0) })
             connector.autoTrustNewKeys = LaunchOptions.autoTrustNew
             connector.onStep = { progress.reached($0) }
+            connector.reuseTypedSecret(handoff?.typedSecret)
             self.connector = connector
             model = FileBrowserModel(connect: {
                 try await connector.signIn(host) { credential, known, validate in
                     try await open(host, credential, known, validate)
                 }
-            })
+            }, startPath: handoff?.startPath)
         default:
             model = FileBrowserModel(connect: {
                 progress.reached(.connecting)
                 try await Task.sleep(nanoseconds: 250_000_000)
                 return DemoFileSystem.sample()
-            })
+            }, startPath: handoff?.startPath)
         }
     }
 
