@@ -19,7 +19,7 @@ struct TerminalViewRepresentable: UIViewRepresentable {
         options.scrollback = 10_000
         options.termName = "xterm-256color"
         let view = SessionTerminalView(frame: .zero,
-                                       font: .monospacedSystemFont(ofSize: 13, weight: .regular),
+                                       font: .monospacedSystemFont(ofSize: LaunchOptions.fontSize, weight: .regular),
                                        options: options)
         view.nativeBackgroundColor = .black
         view.nativeForegroundColor = UIColor(white: 0.9, alpha: 1)
@@ -37,8 +37,11 @@ struct TerminalViewRepresentable: UIViewRepresentable {
         view.inputAccessoryView = accessory
         view.onStickyControlChange = { [weak accessory] active in accessory?.setControlActive(active) }
 
+        // `rangeChanged` on every drawn frame: when predictions may be redrawn.
+        view.notifyUpdateChanges = true
         view.terminalDelegate = context.coordinator
         context.coordinator.view = view
+        context.coordinator.predictions = PredictionPresenter(terminalView: view, session: session)
         session.attach(context.coordinator)
 
         context.coordinator.applyKeyboard(wantsKeyboard)
@@ -50,6 +53,8 @@ struct TerminalViewRepresentable: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: SessionTerminalView, coordinator: Coordinator) {
+        coordinator.predictions?.detach()
+        coordinator.predictions = nil
         uiView.terminalDelegate = nil
         closeWhenRendererIdle(uiView)
     }
@@ -65,6 +70,7 @@ struct TerminalViewRepresentable: UIViewRepresentable {
     final class Coordinator: NSObject, TerminalViewDelegate, TerminalOutputSink {
         let session: TerminalSession
         weak var view: SessionTerminalView?
+        var predictions: PredictionPresenter?
 
         private var keyboardWanted: Bool?
 
@@ -89,6 +95,10 @@ struct TerminalViewRepresentable: UIViewRepresentable {
             }
         }
 
+        func predictionsChanged() {
+            predictions?.invalidate()
+        }
+
         // TerminalViewDelegate
         func send(source: TerminalView, data: ArraySlice<UInt8>) {
             session.userInput(Data(data))
@@ -104,8 +114,14 @@ struct TerminalViewRepresentable: UIViewRepresentable {
 
         func setTerminalTitle(source: TerminalView, title: String) {}
         func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
-        func scrolled(source: TerminalView, position: Double) {}
-        func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+        func scrolled(source: TerminalView, position: Double) {
+            predictions?.invalidate()
+        }
+
+        /// Called inside SwiftTerm's frame tick for every frame it draws.
+        func rangeChanged(source: TerminalView, startY: Int, endY: Int) {
+            predictions?.frameDrawn()
+        }
 
         func clipboardCopy(source: TerminalView, content: Data) {
             if let text = String(data: content, encoding: .utf8) {

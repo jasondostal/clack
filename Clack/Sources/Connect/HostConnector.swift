@@ -26,11 +26,16 @@ struct CarrierConnectors: Sendable {
     static let live = CarrierConnectors(
         ssh: { host, credential, size, known, validate in
             try await SSHTransport.connect(host: host, credential: credential, size: size,
-                                           knownHostKey: known, validateHostKey: validate)
+                                           knownHostKey: known, validateHostKey: validate,
+                                           options: SessionLocale.sshOptions())
         },
         mosh: { host, credential, size, known, validate in
-            try await MoshTransport.connect(host: host, credential: credential, size: size,
-                                            knownHostKey: known, validateHostKey: validate)
+            // The session applies the current setting again once running; this only
+            // makes the first moments match it.
+            let options = MoshConnectOptions(predictionDisplay: PredictionDisplay(AppSettings.predictionMode()),
+                                             simulatedOneWayDelay: LaunchOptions.moshDelay)
+            return try await MoshTransport.connect(host: host, credential: credential, size: size,
+                                                   knownHostKey: known, validateHostKey: validate, options: options)
         })
 }
 

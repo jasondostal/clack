@@ -1,5 +1,6 @@
 import Foundation
 import ClackTransport
+import UIKit
 
 /// Produces a live transport for a session, given the terminal size at the time.
 /// SSH, mosh or the demo all hide behind this; the terminal screen never knows which.
@@ -9,6 +10,13 @@ typealias TransportFactory = @MainActor (TerminalSize) async throws -> any Termi
 @MainActor
 protocol TerminalOutputSink: AnyObject {
     func feed(_ data: Data)
+    /// What `visiblePrediction` returns may have changed (an overlay arrived, a resize
+    /// went out, a new transport started); redraw the overlay when it is safe to.
+    func predictionsChanged()
+}
+
+extension TerminalOutputSink {
+    func predictionsChanged() {}
 }
 
 /// One terminal session's lifecycle, driven only through `TerminalTransport`:
@@ -30,6 +38,10 @@ final class TerminalSession: ObservableObject {
     /// Set while a running session hears nothing from the server (mosh only). The
     /// session is still open and the terminal still usable; nil again on `.live`.
     @Published private(set) var stalledSince: Date?
+    /// True while the running transport offers predicted local echo.
+    @Published private(set) var offersPredictions = false
+    /// How predictions show; applied live to a transport that offers them.
+    @Published private(set) var predictionMode: PredictionMode
     /// True once the session has been running at least once (for "save this host?").
     private(set) var hasRun = false
     let title: String
@@ -44,16 +56,34 @@ final class TerminalSession: ObservableObject {
     private var size: TerminalSize?
     /// Bumped on every (re)connect so stale tasks from an earlier attempt are ignored.
     private var attempt = 0
+    /// Which predicted echo to draw, against what has been fed and drawn.
+    private var predictionGate = PredictionGate()
 
     private enum Write {
         case bytes(Data)
         case resize(TerminalSize)
     }
 
-    init(title: String, initialInput: Data? = nil, factory: @escaping TransportFactory) {
+    private let notifications: NotificationCenter
+    private var foregroundObserver: NSObjectProtocol?
+
+    /// `notifications`: where "the app is returning to the foreground" is heard.
+    init(title: String, initialInput: Data? = nil, predictionMode: PredictionMode = .adaptive,
+         notifications: NotificationCenter = .default, factory: @escaping TransportFactory) {
         self.title = title
         self.initialInput = initialInput
+        self.predictionMode = predictionMode
         self.factory = factory
+        self.notifications = notifications
+        foregroundObserver = notifications.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.returnedToForeground() }
+        }
+    }
+
+    deinit {
+        if let foregroundObserver { notifications.removeObserver(foregroundObserver) }
     }
 
     func attach(_ sink: TerminalOutputSink) {
@@ -67,9 +97,48 @@ final class TerminalSession: ObservableObject {
         size = newSize
         switch state {
         case .idle: connect()
-        case .running: writer?.yield(.resize(newSize))
+        case .running: sendResize(newSize)
         case .connecting, .ended: break
         }
+    }
+
+    // MARK: Predictions and app lifecycle
+
+    /// The terminal has drawn everything fed into it so far.
+    func predictionFrameRendered() {
+        predictionGate.frameRendered()
+    }
+
+    /// True when everything fed has been drawn (a prediction can be drawn right away).
+    var predictionSettled: Bool { predictionGate.isSettled }
+
+    /// The prediction to draw over the live screen now, if any.
+    func visiblePrediction(scrolledBack: Bool, cols: Int, rows: Int) -> EchoPrediction? {
+        guard state == .running, predictionMode != .never else { return nil }
+        return predictionGate.visible(scrolledBack: scrolledBack, cols: cols, rows: rows)
+    }
+
+    func setPredictionMode(_ mode: PredictionMode) {
+        guard mode != predictionMode else { return }
+        predictionMode = mode
+        sink?.predictionsChanged()
+        if let predictive = transport as? PredictiveTransport {
+            Task { await predictive.setPredictionMode(mode) }
+        }
+    }
+
+    /// The app is back in the foreground: a session that may have sat on a dead socket
+    /// or a changed network moves to a fresh path at once.
+    func returnedToForeground() {
+        guard state == .running, let roaming = transport as? RoamingTransport else { return }
+        Task { await roaming.roam() }
+    }
+
+    private func sendResize(_ size: TerminalSize) {
+        guard let writer else { return }
+        predictionGate.resizeSent()
+        writer.yield(.resize(size))
+        sink?.predictionsChanged()
     }
 
     /// Bytes the terminal emulator wants to send (keys, paste, mouse reports).
@@ -96,6 +165,7 @@ final class TerminalSession: ObservableObject {
         transport = nil
         attempt += 1
         stalledSince = nil
+        endPredictions()
         if case .ended = state { return }
         state = .ended(failure: nil)
     }
@@ -123,10 +193,17 @@ final class TerminalSession: ObservableObject {
         }
     }
 
+    private func endPredictions() {
+        predictionGate.reset()
+        offersPredictions = false
+        sink?.predictionsChanged()
+    }
+
     private func run(_ transport: any TerminalTransport, attempt current: Int) {
         self.transport = transport
         state = .running
         hasRun = true
+        predictionGate.reset()
 
         // Serial writer: one task, awaiting each write before the next.
         let (writes, writer) = AsyncStream.makeStream(of: Write.self, bufferingPolicy: .unbounded)
@@ -144,7 +221,21 @@ final class TerminalSession: ObservableObject {
             }
         }
         // The terminal may have been resized while we were connecting.
-        if let size { writer.yield(.resize(size)) }
+        if let size { sendResize(size) }
+
+        if let predictive = transport as? PredictiveTransport {
+            offersPredictions = true
+            let mode = predictionMode
+            let updates = predictive.predictionUpdates()
+            Task { await predictive.setPredictionMode(mode) }
+            Task { [weak self] in
+                for await prediction in updates {
+                    guard let self, self.attempt == current else { break }
+                    self.predictionGate.received(prediction)
+                    self.sink?.predictionsChanged()
+                }
+            }
+        }
         if let initialInput {
             // After the keyboard, rotation and the remote prompt have settled.
             self.initialInput = nil
@@ -162,6 +253,7 @@ final class TerminalSession: ObservableObject {
                 switch event {
                 case .output(let data):
                     self.sink?.feed(data)
+                    self.predictionGate.outputFed()
                 case .connectivity(.live):
                     self.stalledSince = nil
                 case .connectivity(.stalled(let since)):
@@ -175,6 +267,7 @@ final class TerminalSession: ObservableObject {
             self.writer = nil
             self.transport = nil
             self.stalledSince = nil
+            self.endPredictions()
             // A stream that finishes without `.closed` is treated as a clean exit.
             let error: Error? = closedError ?? nil
             self.state = .ended(failure: error.map(Self.describe))

@@ -82,6 +82,36 @@ struct TerminalScreen: View {
         }
     }
 
+    /// Predicted echo: Adaptive / Always / Never, saved for the app and applied to the
+    /// running session at once. Only when its transport offers predictions.
+    @ViewBuilder private var predictionMenu: some View {
+        if session.offersPredictions {
+            Menu {
+                Picker(selection: Binding(
+                    get: { session.predictionMode },
+                    set: { mode in
+                        AppSettings.setPredictionMode(mode)
+                        session.setPredictionMode(mode)
+                    })
+                ) {
+                    ForEach(PredictionMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                } label: {
+                    Text("Predictive echo")
+                }
+                .pickerStyle(.inline)
+                Text(session.predictionMode.detail)
+            } label: {
+                Image(systemName: session.predictionMode == .never ? "bolt.slash" : "bolt.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Predictive echo: " + session.predictionMode.title)
+        }
+    }
+
     /// Landscape (and phones without a notch): one slim row above the terminal.
     private var bar: some View {
         HStack(spacing: 10) {
@@ -90,6 +120,7 @@ struct TerminalScreen: View {
             titleText
             carrierBadge
             Spacer(minLength: 0)
+            predictionMenu
         }
         .foregroundStyle(.white.opacity(0.85))
         .padding(.horizontal, 6)
@@ -113,8 +144,12 @@ struct TerminalScreen: View {
             }
             .frame(width: earWidth - edge, alignment: .leading)
             Spacer(minLength: 0)
-            titleText
-                .frame(width: earWidth - edge, alignment: .leading)
+            HStack(spacing: 4) {
+                titleText
+                Spacer(minLength: 0)
+                predictionMenu
+            }
+            .frame(width: earWidth - edge, alignment: .leading)
         }
         .foregroundStyle(.white.opacity(0.85))
         .padding(.horizontal, edge)
