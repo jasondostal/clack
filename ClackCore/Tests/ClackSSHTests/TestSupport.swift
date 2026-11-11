@@ -78,13 +78,14 @@ enum Tools {
     }
 
     /// Generates a key with ssh-keygen into a fresh temp dir. Returns (private text, public line).
-    static func generateKey(type: String, bits: Int? = nil, passphrase: String = "", rounds: Int? = nil) throws -> (privateKey: String, publicKey: String, path: String) {
+    static func generateKey(type: String, bits: Int? = nil, passphrase: String = "", rounds: Int? = nil, cipher: String? = nil) throws -> (privateKey: String, publicKey: String, path: String) {
         try requireSSHKeygen()
         let dir = try tempDirectory()
         let path = dir.appendingPathComponent("key").path
         var args = ["-q", "-t", type, "-N", passphrase, "-C", "clack-test", "-f", path]
         if let bits { args += ["-b", "\(bits)"] }
         if let rounds { args += ["-a", "\(rounds)"] }
+        if let cipher { args += ["-Z", cipher] }
         _ = try run("/usr/bin/ssh-keygen", args)
         return (try String(contentsOfFile: path, encoding: .utf8), try String(contentsOfFile: path + ".pub", encoding: .utf8), path)
     }
