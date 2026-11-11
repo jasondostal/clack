@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import ClackSSH
 import ClackTransport
 
 /// A private key the user imported or made here, as listed in the UI (no secret material).
@@ -7,12 +8,17 @@ struct StoredKeyInfo: Identifiable, Equatable, Sendable {
     var id: UUID
     var name: String
     var kind: StoredKeyKind = .openSSH
+    /// "Ed25519", "ECDSA P-256", "RSA 3072": read from the stored key's clear header;
+    /// nil when it can't be read (and for device-bound keys, whose kind says it).
+    var keyType: String? = nil
 }
 
 enum CredentialError: LocalizedError, Equatable {
     case keychain(OSStatus)
     case missingKey
     case notOpenSSHKey
+    /// Pasted key text that can't be used, and why.
+    case unusableKey(String)
     case promptCancelled
     /// A device-bound (Secure Enclave) key couldn't be made or used.
     case deviceKey(String)
@@ -25,7 +31,9 @@ enum CredentialError: LocalizedError, Equatable {
         case .missingKey:
             return "The private key this host uses isn't in the Keychain on this device. If it was imported on another device, turn on Sync keys and passwords in Settings on both; otherwise edit the host to pick another. (A Secure Enclave key can't be brought over: it exists only on the device that made it.)"
         case .notOpenSSHKey:
-            return "That isn't an OpenSSH private key (it should start with -----BEGIN OPENSSH PRIVATE KEY-----)."
+            return "That isn't a private key Clack can read: an OpenSSH key (-----BEGIN OPENSSH PRIVATE KEY-----), or an RSA key in PEM or PKCS#8 form."
+        case .unusableKey(let message):
+            return message
         case .promptCancelled:
             return "Not connected: no password or passphrase entered."
         case .deviceKey(let message):
@@ -105,12 +113,25 @@ final class CredentialStore: CredentialSource, @unchecked Sendable {
         var passphrase: String?
     }
 
-    /// Stores a pasted OpenSSH private key under a new id and returns it.
+    /// Stores a pasted private key under a new id and returns it. An OpenSSH key is
+    /// kept as pasted; an RSA key in PEM / PKCS#8 form becomes an OpenSSH key first
+    /// (stored unencrypted, like a key made here: an encrypted one needs its passphrase
+    /// now). RSA keys under 2048 bits are refused.
     func importKey(name: String, openSSH: String, passphrase: String?) async throws -> StoredKeyInfo {
-        let text = openSSH.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard Self.looksLikeOpenSSHKey(text) else { throw CredentialError.notOpenSSHKey }
-        let info = StoredKeyInfo(id: UUID(), name: name)
-        let payload = KeyPayload(openSSH: text + "\n", passphrase: passphrase?.isEmpty == false ? passphrase : nil)
+        var text = openSSH.trimmingCharacters(in: .whitespacesAndNewlines)
+        var passphrase = passphrase?.isEmpty == false ? passphrase : nil
+        if SSHKeyFormat.isPEM(privateKey: text) {
+            let prepared = try Self.prepare(text, passphrase: passphrase, name: name)
+            text = prepared.openSSH.trimmingCharacters(in: .whitespacesAndNewlines)
+            passphrase = nil
+        } else {
+            guard Self.looksLikeOpenSSHKey(text) else { throw CredentialError.notOpenSSHKey }
+            // A key whose header reads is checked as the transport will check it; other
+            // text in the armour is kept and the transport says what's wrong at connect.
+            if SSHKeyFormat.describe(privateKey: text) != nil { _ = try Self.prepare(text, passphrase: passphrase, name: name) }
+        }
+        let info = StoredKeyInfo(id: UUID(), name: name, keyType: Self.keyType(text))
+        let payload = KeyPayload(openSSH: text + "\n", passphrase: passphrase)
         let data = try JSONEncoder().encode(payload)
         try await run {
             try Self.upsert(service: self.keyService, account: info.id.uuidString, label: name, data: data,
@@ -128,6 +149,7 @@ final class CredentialStore: CredentialSource, @unchecked Sendable {
                 kSecAttrSynchronizable as String: self.scope.queryValue,
                 kSecMatchLimit as String: kSecMatchLimitAll,
                 kSecReturnAttributes as String: true,
+                kSecReturnData as String: true,  // for the key's type, from its clear header
             ]
             var result: CFTypeRef?
             let status = SecItemCopyMatching(query as CFDictionary, &result)
@@ -137,7 +159,9 @@ final class CredentialStore: CredentialSource, @unchecked Sendable {
             let openSSH = items.compactMap { attrs -> StoredKeyInfo? in
                 guard let account = attrs[kSecAttrAccount as String] as? String,
                       let id = UUID(uuidString: account), seen.insert(id).inserted else { return nil }
-                return StoredKeyInfo(id: id, name: attrs[kSecAttrLabel as String] as? String ?? "key")
+                let payload = (attrs[kSecValueData as String] as? Data).flatMap { try? JSONDecoder().decode(KeyPayload.self, from: $0) }
+                return StoredKeyInfo(id: id, name: attrs[kSecAttrLabel as String] as? String ?? "key",
+                                     keyType: payload.flatMap { Self.keyType($0.openSSH) })
             }
             let deviceBound = try self.listDeviceKeys()
             return (openSSH + deviceBound)
@@ -173,6 +197,24 @@ final class CredentialStore: CredentialSource, @unchecked Sendable {
             payload.passphrase = passphrase.isEmpty ? nil : passphrase
             try Self.upsert(service: self.keyService, account: keyID.uuidString, label: label,
                             data: try JSONEncoder().encode(payload), scope: self.scope)
+        }
+    }
+
+    /// "RSA 3072" and the like, from the key's clear header; nil if it doesn't read.
+    static func keyType(_ text: String) -> String? {
+        SSHKeyFormat.describe(privateKey: text.trimmingCharacters(in: .whitespacesAndNewlines))?.label
+    }
+
+    /// Key text the import panel takes: OpenSSH, or RSA in PEM / PKCS#8 armour.
+    static func looksLikePrivateKey(_ text: String) -> Bool {
+        looksLikeOpenSSHKey(text) || SSHKeyFormat.looksLikePrivateKey(text)
+    }
+
+    private static func prepare(_ text: String, passphrase: String?, name: String) throws -> SSHKeyFormat.ImportableKey {
+        do {
+            return try SSHKeyFormat.prepareForImport(text, passphrase: passphrase, comment: name)
+        } catch let failure as SSHKeyFormat.Failure {
+            throw CredentialError.unusableKey(failure.message)
         }
     }
 

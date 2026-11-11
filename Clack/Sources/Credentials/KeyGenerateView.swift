@@ -204,7 +204,7 @@ struct KeySummaryRow: View {
                     .font(Typeface.mono(15, .medium, relativeTo: .body))
                     .foregroundStyle(p.text.color)
                     .lineLimit(2)
-                KeyKindLabel(kind: key.kind)
+                KeyKindLabel(kind: key.kind, keyType: key.keyType)
                 if let detail {
                     Text(detail)
                         .font(.footnote)
@@ -236,13 +236,20 @@ struct KeyGlyph: View {
     }
 }
 
-/// "Secure Enclave · this device only" (plus "asks each time"); nothing for an ordinary key.
+/// "Secure Enclave · this device only" (plus "asks each time"); for an ordinary key,
+/// its type ("Ed25519", "RSA 3072") when known.
 struct KeyKindLabel: View {
     let kind: StoredKeyKind
+    var keyType: String? = nil
     @Environment(\.palette) private var p
 
     var body: some View {
-        if let badge = kind.badge {
+        if kind.badge == nil, let keyType {
+            Text(keyType)
+                .font(Typeface.mono(12, .medium, relativeTo: .footnote))
+                .foregroundStyle(p.textSecondary.color)
+                .accessibilityLabel(keyType.replacingOccurrences(of: "RSA ", with: "RSA, ") + (keyType.hasPrefix("RSA") ? " bits" : ""))
+        } else if let badge = kind.badge {
             Label(badge + (kind.requiresUserPresence ? " \u{00B7} asks each time" : ""),
                   systemImage: kind.requiresUserPresence ? "faceid" : "cpu")
                 .labelStyle(TightLabelStyle())

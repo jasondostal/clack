@@ -1,6 +1,7 @@
 #if DEBUG
 import Foundation
 import ClackTransport
+import CryptoKit
 
 /// Debug-build launch-argument seeding (see `LaunchOptions`). Nothing here ships
 /// in a release build, and nothing here contains real host details: those are
@@ -48,15 +49,21 @@ enum DebugSeeding {
         }
     }
 
-    /// Example keys for the keys screens: placeholder text in the OpenSSH armour (the
-    /// store only checks the armour), never real key material. "build box" and "pi"
-    /// are pointed at the first, so its "used by" line and delete warning show.
+    /// Example keys for the keys screens: placeholder text in the OpenSSH armour, never
+    /// real key material. Two carry a clear header with a made-up public half (an
+    /// Ed25519 point and a 4096-bit RSA "modulus" from a hash, with no private key
+    /// behind them) so their type and public key line show; the private section is
+    /// filler. "build box" and "pi" are pointed at the first, so its "used by" line and
+    /// delete warning show.
     private static func seedSampleKeys(into hosts: HostStore) async {
         let store = CredentialStore.shared
         var keys = (try? await store.listKeys()) ?? []
         let placeholder = "-----BEGIN OPENSSH PRIVATE KEY-----\nc2FtcGxlIGtleSBmb3Igc2NyZWVuc2hvdHMsIG5vdCBhIGtleQ==\n-----END OPENSSH PRIVATE KEY-----"
-        for name in ["laptop ed25519", "work yubikey", "backup rsa 4096"] where !keys.contains(where: { $0.name == name }) {
-            if let key = try? await store.importKey(name: name, openSSH: placeholder, passphrase: nil) {
+        let samples = [("laptop ed25519", placeholderKey(type: "ssh-ed25519")),
+                       ("work yubikey", placeholder),
+                       ("backup rsa 4096", placeholderKey(type: "ssh-rsa"))]
+        for (name, text) in samples where !keys.contains(where: { $0.name == name }) {
+            if let key = try? await store.importKey(name: name, openSSH: text, passphrase: nil) {
                 keys.append(key)
             }
         }
@@ -66,6 +73,39 @@ enum DebugSeeding {
             host.auth = .key(id: laptop.id)
             try? hosts.save(host)
         }
+    }
+
+    /// An openssh-key-v1 file whose clear header holds a made-up public key of `type`
+    /// (bytes from SHA-512 of a fixed string: no private key exists for it) and whose
+    /// private section is filler. Enough for the key list's type and the public key line.
+    private static func placeholderKey(type: String) -> String {
+        func string(_ bytes: [UInt8]) -> [UInt8] {
+            let n = UInt32(bytes.count)
+            return [UInt8(n >> 24), UInt8(n >> 16 & 0xFF), UInt8(n >> 8 & 0xFF), UInt8(n & 0xFF)] + bytes
+        }
+        func filler(_ count: Int) -> [UInt8] {
+            var out: [UInt8] = []
+            var seed = Array("clack screenshot placeholder, not a key".utf8)
+            while out.count < count {
+                seed = Array(SHA512.hash(data: seed))
+                out += seed
+            }
+            return Array(out.prefix(count))
+        }
+        var blob = string(Array(type.utf8))
+        if type == "ssh-rsa" {
+            var modulus = filler(512)
+            modulus[0] |= 0x80
+            modulus[511] |= 1
+            blob += string([0x01, 0x00, 0x01]) + string([0] + modulus)
+        } else {
+            blob += string(filler(32))
+        }
+        var file = Array("openssh-key-v1".utf8) + [0]
+        file += string(Array("none".utf8)) + string(Array("none".utf8)) + string([]) + [0, 0, 0, 1]
+        file += string(blob) + string(Array(repeating: 0, count: 16))
+        let body = Data(file).base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
+        return "-----BEGIN OPENSSH PRIVATE KEY-----\n\(body)\n-----END OPENSSH PRIVATE KEY-----"
     }
 
     /// `name,hostname,port,user[,ssh|mosh]`, key text from CLACK_DEBUG_KEY.
