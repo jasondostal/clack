@@ -31,8 +31,9 @@ import Foundation
 ///
 ///     -debugSampleHosts YES       add example hosts (and example trusted host keys)
 ///                                 if the lists are empty
-///     -debugSeedHost name,hostname,port,user[,ssh|mosh]
-///                                 save a key-auth host; key text comes from the
+///     -debugSeedHost name,hostname,port,user[,ssh|mosh][;name,...]
+///                                 save a key-auth host (several: ";" between them,
+///                                 all with the same key); key text comes from the
 ///                                 CLACK_DEBUG_KEY environment variable (pass it
 ///                                 as SIMCTL_CHILD_CLACK_DEBUG_KEY to simctl launch),
 ///                                 its passphrase (if any) from CLACK_DEBUG_KEY_PASSPHRASE
@@ -123,7 +124,8 @@ import Foundation
 ///                                 as on going to the background, then exit(0), as if
 ///                                 iOS had ended the app there
 ///
-/// Snippets' own debug arguments are in SnippetLaunchOptions.swift.
+/// Snippets' own debug arguments are in SnippetLaunchOptions.swift; open sessions'
+/// (several at once, switching, the background grace) in SessionLaunchOptions.swift.
 ///
 /// Debug builds also take Darwin notifications (simctl spawn <sim> notifyutil -p <name>):
 ///     dev.ducktyping.clack.debug.suspend       suspend every mosh session (stays open)

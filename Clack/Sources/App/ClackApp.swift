@@ -39,6 +39,7 @@ struct ClackApp: App {
                 .environmentObject(theme)
                 .environmentObject(sync)
                 .environmentObject(ResumeCoordinator.shared)
+                .environmentObject(SessionManager.shared)
                 .environment(\.palette, theme.palette)
                 .preferredColorScheme(.dark)
                 .tint(theme.palette.accent.color)
@@ -51,32 +52,57 @@ struct RootView: View {
     @EnvironmentObject private var activity: HostActivityStore
     @EnvironmentObject private var resume: ResumeCoordinator
     @EnvironmentObject private var snippets: SnippetStore
-    @State private var activeSession: SessionTarget?
+    /// Every open session; the one on screen is shown over the hosts list.
+    @EnvironmentObject private var sessions: SessionManager
     @State private var panel: HostListView.Panel?
     @State private var saveOffer: HostProfile?
     @State private var didApplyLaunchOptions = false
+    @State private var showsFullNotice = false
 
     var body: some View {
-        HostListView(openSession: { activeSession = $0 }, panel: $panel, saveOffer: $saveOffer)
-            .fullScreenCover(item: $activeSession) { target in
-                SessionView(target: target, onRunning: {
-                if case .host(let host) = target { activity.markConnected(host.id) }
-                if case .resumed(let record) = target, record.isSavedHost { activity.markConnected(record.host.id) }
-            }) { didRun in
-                    // A quick-connect session that worked: offer to save the host.
-                    if case .quick(let host) = target, didRun { saveOffer = host }
-                    activeSession = nil
-                }
+        HostListView(openSession: open, panel: $panel, saveOffer: $saveOffer)
+            .fullScreenCover(isPresented: Binding(get: { sessions.visibleID != nil },
+                                                  set: { if !$0 { sessions.leave() } })) {
+                SessionDeckView(manager: sessions)
+            }
+            .alert("Too many sessions", isPresented: $showsFullNotice) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(SessionManager.fullMessage)
             }
             .task { await applyLaunchOptions() }
+    }
+
+    /// Opens a session (or returns to the host's open one).
+    private func open(_ target: SessionTarget) {
+        if sessions.open(target) == .full { showsFullNotice = true }
+    }
+
+    private func installSessionHooks() {
+        let activity = self.activity
+        sessions.onRunning = { controller in
+            switch controller.target {
+            case .host(let host): activity.markConnected(host.id)
+            case .resumed(let record) where record.isSavedHost: activity.markConnected(record.host.id)
+            default: break
+            }
+        }
+        // A quick-connect session that worked, left or ended: offer to save the host.
+        sessions.onLeft = { controller in
+            if case .quick(let host) = controller.target { saveOffer = host }
+        }
     }
 
     private func applyLaunchOptions() async {
         guard !didApplyLaunchOptions else { return }
         didApplyLaunchOptions = true
+        installSessionHooks()
         ResumeLifecycle.install(resume)
-        // A mosh session iOS ended the app under comes back as it was (ResumeCoordinator).
-        let reopen = LaunchOptions.noAutoResume ? nil : resume.sessionToReopenAtLaunch()
+        SessionBackgroundGrace.install(sessions)
+        // The mosh sessions iOS ended the app under come back as they were, in order,
+        // the one on screen on screen (ResumeCoordinator, SessionManager).
+        let reopen: (records: [SuspendedSession], show: UUID?) =
+            LaunchOptions.noAutoResume ? ([], nil) : resume.sessionsToReopenAtLaunch()
         resume.loadStored()
         #if DEBUG
         await DebugSeeding.apply(to: hosts, activity: activity)
@@ -115,16 +141,49 @@ struct RootView: View {
                                     username: address.username, auth: .password)
         }
         #endif
-        if let reopen {
-            activeSession = .resumed(reopen)
+        if !reopen.records.isEmpty {
+            sessions.restore(reopen.records, showing: reopen.show)
         } else if LaunchOptions.demo {
-            activeSession = .demo
+            open(.demo)
         } else if let name = LaunchOptions.openHost {
             if let host = hosts.host(matching: name) {
-                activeSession = .host(host)
+                open(.host(host))
             } else {
                 NSLog("Clack: -open %@: no saved host by that name or hostname", name)
             }
         }
+        #if DEBUG
+        openDebugSessions()
+        #endif
     }
+
+    #if DEBUG
+    /// -debugOpenSessions, -debugShowSession (SessionLaunchOptions.swift).
+    private func openDebugSessions() {
+        let names = LaunchOptions.openSessions
+        guard !names.isEmpty else { return }
+        let typed = LaunchOptions.typeSessions
+        var opened: [(name: String, id: UUID)] = []
+        for (index, name) in names.enumerated() {
+            guard let host = hosts.host(matching: name) else {
+                NSLog("Clack: -debugOpenSessions %@: no saved host by that name", name)
+                continue
+            }
+            let input = typed.flatMap { index < $0.count ? $0[index] : nil } ?? LaunchOptions.typeOnStart
+            let make = sessions.makeController
+            sessions.makeController = { target, title in
+                SessionController(target: target, title: title, resume: resume, initialInput: input)
+            }
+            if case .opened(let id) = sessions.open(.host(host), newSession: true, show: false) {
+                opened.append((name, id))
+            }
+            sessions.makeController = make
+        }
+        let show = LaunchOptions.showSession
+        if show == "hosts" { return }
+        if let target = opened.first(where: { $0.name == show }) ?? opened.last {
+            sessions.show(target.id)
+        }
+    }
+    #endif
 }

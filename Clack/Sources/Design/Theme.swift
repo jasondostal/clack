@@ -5,8 +5,9 @@ import SwiftUI
 /// dismissed. Saved under `AppSettings.paletteKey`.
 ///
 /// UIKit views (the key row, the terminal) read `Palette.current` when they are
-/// built. They only exist inside a session, and the theme can only be changed from
-/// Settings (outside a session), so they never hold a stale palette.
+/// built. They outlive the session screen (open sessions keep their terminal while the
+/// hosts screen and Settings are up), so `TerminalHost` rebuilds them in the new
+/// colours when its session comes back on screen.
 @MainActor
 final class ThemeStore: ObservableObject {
     @Published private(set) var palette: Palette

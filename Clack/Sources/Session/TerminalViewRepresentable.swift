@@ -3,18 +3,73 @@ import SwiftTerm
 import SwiftUI
 import UIKit
 
-/// SwiftTerm's `TerminalView` for SwiftUI. Bytes it wants to send and its size
-/// changes go to the session; the session feeds it transport output.
-struct TerminalViewRepresentable: UIViewRepresentable {
+/// One session's terminal view, kept for the session's whole life rather than its
+/// screen's: the emulator state (screen, scrollback, modes), the key row, the
+/// prediction overlay and the OSC 7 folder all live here, so leaving the session
+/// screen and coming back finds everything as it was. Off screen (no window) SwiftTerm
+/// stops its frame driver, so a hidden session keeps parsing output into its buffer
+/// without drawing it. `close()` is the permanent teardown, when the session ends.
+@MainActor
+final class TerminalHost {
     let session: TerminalSession
     let controls: TerminalControls
-    let wantsKeyboard: Bool
-    /// The key row's hide-keyboard key (false: the session bar has the keyboard key).
-    var hideKeyInRow = true
+    let coordinator: TerminalViewRepresentable.Coordinator
+    private var terminalView: SessionTerminalView?
+    /// What the view's colours and key row were built with (a theme picked in Settings
+    /// while the session was off screen is applied when it comes back).
+    private var builtPalette: Palette?
+    private var builtHideKeyInRow: Bool?
+    private(set) var isClosed = false
 
-    func makeCoordinator() -> Coordinator { Coordinator(session: session, controls: controls) }
+    /// The size a terminal last had on screen: a session opened (or restored) out of
+    /// sight is laid out at it, so it has a grid to connect or resume with.
+    static var lastOnScreenSize: CGSize?
 
-    func makeUIView(context: Context) -> SessionTerminalView {
+    init(session: TerminalSession, controls: TerminalControls? = nil) {
+        let controls = controls ?? TerminalControls()
+        self.session = session
+        self.controls = controls
+        coordinator = TerminalViewRepresentable.Coordinator(session: session, controls: controls)
+    }
+
+    /// The view, built on first use. Re-applies the theme if it changed meanwhile.
+    func view(hideKeyInRow: Bool) -> SessionTerminalView {
+        if let terminalView {
+            refresh(terminalView, hideKeyInRow: hideKeyInRow)
+            return terminalView
+        }
+        let view = Self.makeTerminalView()
+        terminalView = view
+        builtPalette = Palette.current
+        TerminalViewRepresentable.apply(Palette.current, to: view)
+        installKeyRow(on: view, hideKeyInRow: hideKeyInRow)
+        view.onMultilinePaste = { [weak controls] text in controls?.paste(text) }
+        #if DEBUG
+        // Screenshot states for the ctrl key: -debugCtrl oneShot|locked.
+        switch LaunchOptions.debugCtrl {
+        case "oneShot": view.controlLatch.tap(at: 0)
+        case "locked": view.controlLatch.tap(at: 0); view.controlLatch.tap(at: 0.1)
+        default: break
+        }
+        #endif
+        // `rangeChanged` on every drawn frame: when predictions may be redrawn.
+        view.notifyUpdateChanges = true
+        view.terminalDelegate = coordinator
+        coordinator.view = view
+        controls.view = view
+        coordinator.predictions = PredictionPresenter(terminalView: view, session: session)
+        session.attach(coordinator)
+        coordinator.addGestures(to: view)
+        #if DEBUG
+        coordinator.applyDebugState()
+        #endif
+        return view
+    }
+
+    /// The view if it has been built.
+    var builtView: SessionTerminalView? { terminalView }
+
+    private static func makeTerminalView() -> SessionTerminalView {
         // Start at a 1x1 grid so the first real layout always reports a size change.
         var options = TerminalOptions.default
         options.cols = 1
@@ -27,7 +82,6 @@ struct TerminalViewRepresentable: UIViewRepresentable {
         let view = SessionTerminalView(frame: .zero,
                                        font: Typeface.terminal(size: TerminalFontSize.initial()),
                                        options: options)
-        Self.apply(Palette.current, to: view)
         view.keyboardAppearance = .dark
         view.optionAsMetaKey = true
         view.autocorrectionType = .no
@@ -36,34 +90,131 @@ struct TerminalViewRepresentable: UIViewRepresentable {
         view.smartQuotesType = .no
         view.smartDashesType = .no
         view.smartInsertDeleteType = .no
+        return view
+    }
 
+    private func installKeyRow(on view: SessionTerminalView, hideKeyInRow: Bool) {
         let accessory = KeyAccessoryView(terminal: view, includesHideKey: hideKeyInRow)
         view.inputAccessoryView = accessory
-        view.onMultilinePaste = { [weak controls] text in controls?.paste(text) }
         view.onControlLatchChange = { [weak accessory] state in accessory?.setControlState(state) }
-        #if DEBUG
-        // Screenshot states for the ctrl key: -debugCtrl oneShot|locked.
-        switch LaunchOptions.debugCtrl {
-        case "oneShot": view.controlLatch.tap(at: 0)
-        case "locked": view.controlLatch.tap(at: 0); view.controlLatch.tap(at: 0.1)
-        default: break
+        accessory.setControlState(view.controlLatch.state)
+        builtHideKeyInRow = hideKeyInRow
+    }
+
+    /// The key row and the terminal read the palette when built: rebuild what changed.
+    private func refresh(_ view: SessionTerminalView, hideKeyInRow: Bool) {
+        let palette = Palette.current
+        guard palette != builtPalette || hideKeyInRow != builtHideKeyInRow else { return }
+        if palette != builtPalette {
+            TerminalViewRepresentable.apply(palette, to: view)
+            builtPalette = palette
         }
-        #endif
+        installKeyRow(on: view, hideKeyInRow: hideKeyInRow)
+        if view.isFirstResponder { view.reloadInputViews() }
+    }
 
-        // `rangeChanged` on every drawn frame: when predictions may be redrawn.
-        view.notifyUpdateChanges = true
-        view.terminalDelegate = context.coordinator
-        context.coordinator.view = view
-        controls.view = view
-        context.coordinator.predictions = PredictionPresenter(terminalView: view, session: session)
-        session.attach(context.coordinator)
-        context.coordinator.addGestures(to: view)
+    /// Gives a terminal that is not on screen a grid (`size`, or the last on-screen
+    /// one), so a session opened or restored out of sight can connect or resume.
+    func layoutOffscreen(size: CGSize? = nil) {
+        let view = view(hideKeyInRow: KeyRowVariant.current == .hideKeyInRow)
+        guard view.superview == nil else { return }
+        let size = size ?? Self.lastOnScreenSize ?? Self.fallbackSize
+        view.frame = CGRect(origin: .zero, size: size)
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+    }
 
-        context.coordinator.applyKeyboard(wantsKeyboard)
-        #if DEBUG
-        context.coordinator.applyDebugState()
-        #endif
-        return view
+    private static var fallbackSize: CGSize {
+        let screen = UIScreen.main.bounds.size
+        // Portrait with the keyboard up, roughly; it re-fits once on screen.
+        return CGSize(width: max(320, screen.width - 6), height: max(240, screen.height * 0.45))
+    }
+
+    /// The last rows of the screen up to the cursor, as plain text (the hosts screen's
+    /// preview of an open session). Empty when nothing has been drawn yet.
+    func previewLines(_ count: Int) -> [String] {
+        guard let snapshot = terminalView?.terminalContentSnapshot(region: .viewport) else { return [] }
+        let lines = snapshot.rows.map { row -> String in
+            var text = row.cells.map { $0.width == 0 ? "" : ($0.text.isEmpty ? " " : $0.text) }.joined()
+            while text.last == " " { text.removeLast() }
+            return text
+        }
+        return Self.tail(lines, cursorRow: snapshot.cursorRow - snapshot.liveTopRow, count: count)
+    }
+
+    /// Up to `count` lines ending at the cursor's row (or the last line with text, if
+    /// that is lower), without blank lines leading.
+    static func tail(_ lines: [String], cursorRow: Int, count: Int) -> [String] {
+        guard count > 0, !lines.isEmpty else { return [] }
+        let lastText = lines.lastIndex { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? -1
+        let end = min(lines.count - 1, max(cursorRow, lastText))
+        guard end >= 0 else { return [] }
+        var shown = Array(lines[max(0, end - count + 1)...end])
+        while shown.count > 1, let first = shown.first, first.trimmingCharacters(in: .whitespaces).isEmpty {
+            shown.removeFirst()
+        }
+        return shown
+    }
+
+    /// Permanent teardown (the session is over and closed).
+    func close() {
+        guard !isClosed else { return }
+        isClosed = true
+        coordinator.predictions?.detach()
+        coordinator.predictions = nil
+        guard let view = terminalView else { return }
+        view.terminalDelegate = nil
+        if view.isFirstResponder { _ = view.resignFirstResponder() }
+        view.removeFromSuperview()
+        TerminalViewRepresentable.closeWhenRendererIdle(view)
+    }
+}
+
+/// Holds a session's persistent terminal view while it is on screen (SwiftUI makes and
+/// drops these; the terminal view itself stays with its `TerminalHost`).
+final class TerminalContainerView: UIView {
+    private(set) weak var terminal: SessionTerminalView?
+
+    func embed(_ view: SessionTerminalView) {
+        if view.superview !== self {
+            view.removeFromSuperview()
+            view.frame = bounds
+            addSubview(view)
+        }
+        terminal = view
+        setNeedsLayout()
+    }
+
+    func release() {
+        if let terminal, terminal.superview === self { terminal.removeFromSuperview() }
+        terminal = nil
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let terminal, terminal.superview === self else { return }
+        terminal.frame = bounds
+        if bounds.width > 1, bounds.height > 1 { TerminalHost.lastOnScreenSize = bounds.size }
+    }
+}
+
+/// SwiftTerm's `TerminalView` for SwiftUI: shows a session's persistent terminal (see
+/// `TerminalHost`). Bytes it wants to send and its size changes go to the session; the
+/// session feeds it transport output.
+struct TerminalViewRepresentable: UIViewRepresentable {
+    let host: TerminalHost
+    let wantsKeyboard: Bool
+    /// The key row's hide-keyboard key (false: the session bar has the keyboard key).
+    var hideKeyInRow = true
+
+    func makeCoordinator() -> Coordinator { host.coordinator }
+
+    func makeUIView(context: Context) -> TerminalContainerView {
+        let container = TerminalContainerView()
+        container.backgroundColor = .clear
+        container.embed(host.view(hideKeyInRow: hideKeyInRow))
+        context.coordinator.reattach(wanted: wantsKeyboard)
+        return container
     }
 
     /// The theme's terminal colours: 16 ANSI colours, foreground, background, cursor,
@@ -82,20 +233,22 @@ struct TerminalViewRepresentable: UIViewRepresentable {
         // SwiftTerm paints the default background with.
     }
 
-    func updateUIView(_ uiView: SessionTerminalView, context: Context) {
+    func updateUIView(_ uiView: TerminalContainerView, context: Context) {
+        if !host.isClosed { uiView.embed(host.view(hideKeyInRow: hideKeyInRow)) }
         context.coordinator.applyKeyboard(wantsKeyboard)
     }
 
-    static func dismantleUIView(_ uiView: SessionTerminalView, coordinator: Coordinator) {
-        coordinator.predictions?.detach()
-        coordinator.predictions = nil
-        uiView.terminalDelegate = nil
-        closeWhenRendererIdle(uiView)
+    /// Off screen, not torn down: the session (and its terminal) lives on, out of sight.
+    static func dismantleUIView(_ uiView: TerminalContainerView, coordinator: Coordinator) {
+        if let terminal = uiView.terminal, terminal.superview === uiView {
+            coordinator.leavingScreen(keyboardUp: terminal.isFirstResponder)
+        }
+        uiView.release()
     }
 
     /// SwiftTerm requires `updateUiClosed()` on permanent teardown; it returns false
     /// while the GPU still holds work, in which case it must be retried.
-    private static func closeWhenRendererIdle(_ view: SessionTerminalView) {
+    static func closeWhenRendererIdle(_ view: SessionTerminalView) {
         guard !view.updateUiClosed() else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { closeWhenRendererIdle(view) }
     }
@@ -108,11 +261,32 @@ struct TerminalViewRepresentable: UIViewRepresentable {
         var predictions: PredictionPresenter?
 
         private var keyboardWanted: Bool?
+        /// The keyboard was up when the terminal last left the screen (it comes back
+        /// up with it; one the user had put away stays away).
+        private var keyboardWasUp = true
         private var pinchStartSize: CGFloat = TerminalFontSize.standard
+        /// The terminal rang its bell (BEL), on screen or not.
+        var onBell: (() -> Void)?
 
         init(session: TerminalSession, controls: TerminalControls) {
             self.session = session
             self.controls = controls
+        }
+
+        /// The terminal is going off screen (another session, the hosts screen).
+        func leavingScreen(keyboardUp: Bool) {
+            keyboardWasUp = keyboardUp
+        }
+
+        /// The terminal is back on screen: raise the keyboard if it was up when it left
+        /// (and is wanted now).
+        func reattach(wanted: Bool) {
+            keyboardWanted = nil
+            if keyboardWasUp {
+                applyKeyboard(wanted)
+            } else {
+                keyboardWanted = wanted
+            }
         }
 
         // MARK: Gestures
@@ -248,6 +422,14 @@ struct TerminalViewRepresentable: UIViewRepresentable {
             session.terminalResized(TerminalSize(
                 cols: newCols, rows: newRows,
                 pixelWidth: Int(bounds.width * scale), pixelHeight: Int(bounds.height * scale)))
+        }
+
+        /// BEL: SwiftTerm's default haptic while on screen (as before); off screen the
+        /// session is marked for the switcher instead (`onBell`).
+        func bell(source: TerminalView) {
+            onBell?()
+            guard source.window != nil else { return }
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
         }
 
         func setTerminalTitle(source: TerminalView, title: String) {}

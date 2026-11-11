@@ -1,4 +1,5 @@
 import ClackTransport
+import Combine
 import SwiftUI
 
 /// What a session connects to.
@@ -57,13 +58,73 @@ enum SessionTarget: Identifiable, Equatable {
         case .demo: return nil
         }
     }
+
+    /// Which host a session is to, for "that host already has a session open": a saved
+    /// host by its id (whether opened from its card or resumed), a quick-connect host by
+    /// its address, the demo as itself.
+    var hostKey: String {
+        switch self {
+        case .host(let host): return "host-" + host.id.uuidString
+        case .quick(let host): return "quick-" + HostKeyTrust.endpoint(hostname: host.hostname, port: host.port,
+                                                                        username: host.username).lowercased()
+        case .resumed(let record):
+            return record.isSavedHost ? "host-" + record.host.id.uuidString : "quick-" + record.endpoint.lowercased()
+        case .demo: return "demo"
+        }
+    }
+
+    /// True when the carrier can't outlive iOS suspending the app (plain SSH): such a
+    /// session gets the short background grace, then is closed (see SessionManager).
+    var diesWhenSuspended: Bool {
+        login?.host.carrier == .ssh
+    }
 }
 
-/// Owns one session and its prompters, and builds the transport factory for the
-/// target. This is where the carrier (SSH, mosh, or the demo) is chosen; the
-/// terminal screen below it only sees `TerminalSession`.
+/// What a session that is not on screen is waiting for or has done, for the switcher
+/// and the hosts screen. Cleared when the session is shown.
+enum SessionAttention: Equatable, Comparable {
+    /// The bell rang.
+    case bell
+    /// It ended (or failed) while away.
+    case ended
+    /// A question waits for an answer: a password or passphrase, the server's questions.
+    case signIn
+    /// A host key waits to be trusted (or refused).
+    case hostKey
+
+    private var rank: Int {
+        switch self {
+        case .bell: return 0
+        case .ended: return 1
+        case .signIn: return 2
+        case .hostKey: return 3
+        }
+    }
+
+    static func < (a: SessionAttention, b: SessionAttention) -> Bool { a.rank < b.rank }
+
+    /// True when the session can't go on until the user answers it.
+    var isQuestion: Bool { self == .signIn || self == .hostKey }
+
+    /// "Needs you: host key", for the switcher and the hosts screen.
+    var label: String {
+        switch self {
+        case .bell: return "Bell rang"
+        case .ended: return "Ended while away"
+        case .signIn: return "Needs you: sign in"
+        case .hostKey: return "Needs you: host key"
+        }
+    }
+}
+
+/// Owns one session for its whole life (not its screen's): the terminal session and
+/// its terminal view, the prompters, the connector (with the secret typed for it, in
+/// memory), and builds the transport factory for the target. This is where the carrier
+/// (SSH, mosh, or the demo) is chosen; the terminal screen below it only sees
+/// `TerminalSession`. `SessionManager` holds every open one.
 @MainActor
-final class SessionController: ObservableObject {
+final class SessionController: ObservableObject, Identifiable {
+    let id = UUID()
     let session: TerminalSession
     let hostKeyPrompter: HostKeyPrompter
     let credentialPrompter: CredentialPrompter
@@ -71,10 +132,30 @@ final class SessionController: ObservableObject {
     /// Looks after mosh sessions across suspension (SSH and the demo aren't attached).
     let resume: ResumeCoordinator
     let target: SessionTarget
+    /// The terminal view, key row and OSC 7 folder, kept while the session is open.
+    let terminal: TerminalHost
+    var controls: TerminalControls { terminal.controls }
+    let openedAt = Date()
+    /// What it waits for or did while off screen (nil on screen).
+    @Published private(set) var attention: SessionAttention?
+    /// Set when the app closed this SSH session because iOS was about to suspend the app
+    /// (the ended card says so); cleared when it connects again.
+    @Published private(set) var closedInBackground: Date?
+    /// On screen now (the manager says).
+    private(set) var isOnScreen = false
+    /// Last time it was shown (the manager returns to the most recent of a host's sessions).
+    private(set) var lastShown: Date
     private let connector: HostConnector?
+    private var observers: Set<AnyCancellable> = []
 
-    init(target: SessionTarget, carriers: CarrierConnectors = .live, resume: ResumeCoordinator? = nil) {
+    /// `title` names it in the bar and the switcher ("box", or "box 2" for a second
+    /// session to the same host). `credentials` and `knownHosts` replace the Keychain
+    /// and the known hosts file (tests).
+    init(target: SessionTarget, title: String? = nil, carriers: CarrierConnectors = .live,
+         credentials: (any CredentialSource)? = nil, knownHosts: KnownHostsStore? = nil,
+         resume: ResumeCoordinator? = nil, initialInput: Data? = LaunchOptions.typeOnStart) {
         self.target = target
+        lastShown = openedAt
         let hostKeyPrompter = HostKeyPrompter()
         let credentialPrompter = CredentialPrompter()
         let progress = ConnectProgress()
@@ -83,10 +164,13 @@ final class SessionController: ObservableObject {
         self.progress = progress
         let resume = resume ?? .shared
         self.resume = resume
+        let title = title ?? target.title
         let factory: TransportFactory
         switch target.login {
-        case .some((let host, let isSaved)):
+        case .some((let host, let isSaved)) where !Self.usesDemoTransport(for: target):
             let connector = HostConnector(
+                credentials: credentials ?? CredentialStore.shared,
+                knownHosts: knownHosts ?? .shared,
                 carriers: carriers,
                 canSaveSecrets: isSaved,
                 askHostKey: { await hostKeyPrompter.ask($0) },
@@ -95,24 +179,83 @@ final class SessionController: ObservableObject {
             connector.onStep = { progress.reached($0) }
             self.connector = connector
             factory = { size in try await connector.connect(host, size: size) }
-        case .none:
+        default:
             let (connector, demoFactory) = Self.demoFactory(hostKeyPrompter: hostKeyPrompter,
                                                             credentialPrompter: credentialPrompter,
-                                                            progress: progress)
+                                                            progress: progress,
+                                                            hostKeyScenario: Self.demoHostKeyScenario(for: target))
             self.connector = connector
             factory = demoFactory
         }
-        session = TerminalSession(title: target.title, initialInput: LaunchOptions.typeOnStart,
+        session = TerminalSession(title: title, initialInput: initialInput,
                                   initialInputInterval: LaunchOptions.typeInterval,
                                   predictionMode: AppSettings.predictionMode(), factory: factory)
+        terminal = TerminalHost(session: session)
         // Only mosh sessions can outlive the process; SSH ones aren't offered it.
         if case .resumed(let record) = target {
             resume.attach(session, context: ResumeContext(host: record.host, isSavedHost: record.isSavedHost,
                                                           title: record.title), resuming: record)
         } else if let login = target.login, login.host.carrier == .mosh {
-            resume.attach(session, context: ResumeContext(host: login.host, isSavedHost: login.isSaved, title: target.title))
+            resume.attach(session, context: ResumeContext(host: login.host, isSavedHost: login.isSaved, title: title))
+        }
+        observe()
+    }
+
+    var title: String { session.title }
+
+    // MARK: On screen or not
+
+    /// The manager put it on screen, or took it off.
+    func setOnScreen(_ onScreen: Bool) {
+        isOnScreen = onScreen
+        if onScreen {
+            lastShown = Date()
+            if attention != nil { attention = nil }
+        } else {
+            noteQuestions()
         }
     }
+
+    private func observe() {
+        hostKeyPrompter.$request.sink { [weak self] request in
+            guard let self, !self.isOnScreen else { return }
+            if request != nil { self.raise(.hostKey) } else { self.questionAnswered(.hostKey) }
+        }.store(in: &observers)
+        credentialPrompter.$request.sink { [weak self] request in
+            guard let self, !self.isOnScreen else { return }
+            if request != nil { self.raise(.signIn) } else { self.questionAnswered(.signIn) }
+        }.store(in: &observers)
+        session.$state.sink { [weak self] state in
+            guard let self else { return }
+            if case .ended = state {
+                if !self.isOnScreen { self.raise(.ended) }
+            } else if state == .connecting || state == .running {
+                if self.closedInBackground != nil { self.closedInBackground = nil }
+            }
+        }.store(in: &observers)
+        terminal.coordinator.onBell = { [weak self] in
+            guard let self, !self.isOnScreen else { return }
+            self.raise(.bell)
+        }
+    }
+
+    /// A question already up when it went off screen.
+    private func noteQuestions() {
+        if hostKeyPrompter.request != nil { raise(.hostKey) } else if credentialPrompter.request != nil { raise(.signIn) }
+    }
+
+    private func raise(_ what: SessionAttention) {
+        if let attention, attention >= what { return }
+        attention = what
+    }
+
+    private func questionAnswered(_ what: SessionAttention) {
+        guard attention == what else { return }
+        attention = nil
+        if case .ended = session.state { attention = .ended }
+    }
+
+    // MARK: Actions
 
     /// What the resume failure card's buttons do.
     var resumeActions: ResumeActions {
@@ -122,30 +265,79 @@ final class SessionController: ObservableObject {
                              keepForLater: { resume.keepForLater(session) })
     }
 
-    /// Files for this session's host, starting in the terminal's working directory
-    /// (an OSC 7 report) when there is one, with the secret typed for this session.
-    func filesPanel(workingDirectory: String?) -> SessionFilesPanel {
+    /// Files for this session's host, starting in its terminal's working directory (an
+    /// OSC 7 report) when there is one, with the secret typed for this session.
+    func filesPanel(workingDirectory: String? = nil) -> SessionFilesPanel {
         SessionFilesPanel(target: SessionFiles.target(for: target),
                           handoff: SessionFiles.handoff(for: target, typedSecret: connector?.typedSecret,
-                                                        workingDirectory: workingDirectory))
+                                                        workingDirectory: workingDirectory ?? controls.workingDirectory))
     }
 
+    /// Whether Files is offered from this session now.
+    var offersFiles: Bool { SessionFiles.isOffered(state: session.state) }
+
+    /// Logs in again in the same terminal (scrollback stays), with the secret typed
+    /// earlier if there was one; the host's startup command runs again (tmux attach).
+    func reconnect() {
+        session.reconnect()
+    }
+
+    /// The app is about to be suspended by iOS and this session's carrier can't live
+    /// through that (SSH): close it cleanly now rather than leave a dead connection
+    /// looking alive. The typed secret is kept, so Reconnect doesn't ask again.
+    func closeForBackground(at date: Date = Date()) {
+        guard target.diesWhenSuspended else { return }
+        switch session.state {
+        case .running, .connecting, .idle: break
+        case .suspended, .resuming, .ended: return
+        }
+        hostKeyPrompter.answer(false)
+        credentialPrompter.answer(nil)
+        session.disconnect()
+        closedInBackground = date
+    }
+
+    /// Ends it for good: answers any open question with no, forgets the typed secret,
+    /// closes the transport and tears the terminal down.
     func close() {
         hostKeyPrompter.answer(false)
         credentialPrompter.answer(nil)
         connector?.forgetTypedSecret()
         session.disconnect()
+        terminal.close()
     }
 
+    /// The secret typed for this session, if any (tests).
+    var typedSecret: String? { connector?.typedSecret }
+
     // MARK: Demo
+
+    /// Debug: -debugDemoHosts puts saved hosts on the demo transport (no network).
+    private static func usesDemoTransport(for target: SessionTarget) -> Bool {
+        #if DEBUG
+        if LaunchOptions.demoHosts, case .host = target { return true }
+        #endif
+        return false
+    }
+
+    /// The host key question the demo asks first: -demoHostKey, or (debug) a new key for
+    /// the host named by -debugAttention.
+    private static func demoHostKeyScenario(for target: SessionTarget) -> String? {
+        #if DEBUG
+        if let name = LaunchOptions.attentionHost, case .host(let host) = target {
+            return host.name == name || host.hostname == name ? "new" : nil
+        }
+        #endif
+        return LaunchOptions.demoHostKey
+    }
 
     /// The demo session, optionally preceded by the real host key prompt
     /// (-demoHostKey) and the real password prompt (-demoAuth), so both can be
     /// seen and screenshotted without a server.
     private static func demoFactory(hostKeyPrompter: HostKeyPrompter, credentialPrompter: CredentialPrompter,
-                                    progress: ConnectProgress)
+                                    progress: ConnectProgress, hostKeyScenario: String?)
         -> (HostConnector?, TransportFactory) {
-        let scenario = LaunchOptions.demoHostKey
+        let scenario = hostKeyScenario
         let stall = LaunchOptions.demoStall ? DemoTransport.StallScript.screenshot : nil
         let echo = LaunchOptions.demoEchoDelay.map {
             DemoTransport.EchoScript(delay: $0, flagged: LaunchOptions.demoPredictFlagged)
@@ -280,56 +472,33 @@ final class InMemoryCredentials: CredentialSource, @unchecked Sendable {
     }
 }
 
+/// One open session on screen: its terminal, its questions (host key, sign-in), Files
+/// over it, and the session menu (switch, hosts, Files, new session, end). Leaving this
+/// screen does not end the session: `SessionManager` holds it.
 struct SessionView: View {
-    let target: SessionTarget
-    @StateObject private var controller: SessionController
-    /// Called each time the session gets as far as running (last-connected time).
-    let onRunning: () -> Void
-    /// Called with whether the session ever got as far as running.
-    let onClose: (_ didRun: Bool) -> Void
-
-    init(target: SessionTarget, onRunning: @escaping () -> Void = {}, onClose: @escaping (_ didRun: Bool) -> Void) {
-        self.target = target
-        _controller = StateObject(wrappedValue: SessionController(target: target))
-        self.onRunning = onRunning
-        self.onClose = onClose
-    }
+    @ObservedObject var controller: SessionController
+    @ObservedObject var manager: SessionManager
 
     var body: some View {
-        SessionContent(session: controller.session,
+        SessionContent(controller: controller, session: controller.session,
                        hostKeyPrompter: controller.hostKeyPrompter,
                        credentialPrompter: controller.credentialPrompter,
-                       progress: controller.progress,
-                       carrierLabel: target.carrierLabel,
-                       endpoint: target.endpoint,
-                       resumeActions: controller.resumeActions,
-                       files: { [controller] in controller.filesPanel(workingDirectory: $0) }) {
-            let didRun = controller.session.hasRun
-            controller.close()
-            onClose(didRun)
-        }
-        .onReceive(controller.session.$state) { state in
-            if state == .running { onRunning() }
-        }
-        .onDisappear { controller.close() }
+                       manager: manager)
     }
 }
 
 private struct SessionContent: View {
+    let controller: SessionController
     @ObservedObject var session: TerminalSession
     @ObservedObject var hostKeyPrompter: HostKeyPrompter
     @ObservedObject var credentialPrompter: CredentialPrompter
-    let progress: ConnectProgress
-    let carrierLabel: String
-    let endpoint: String?
-    let resumeActions: ResumeActions
-    /// Builds the Files panel for the terminal's working directory.
-    let files: (_ workingDirectory: String?) -> SessionFilesPanel
-    let close: () -> Void
+    @ObservedObject var manager: SessionManager
 
     /// Files, open over the terminal (which keeps running underneath).
     @State private var filesPanel: SessionFilesPanel?
     @State private var debugFilesClosed = false
+    @StateObject private var menu = SessionMenu()
+    @State private var confirmation: ConfirmationRequest?
     @Environment(\.palette) private var p
 
     /// -debugSessionFiles <url>: stands in for the terminal's OSC 7 report.
@@ -340,13 +509,48 @@ private struct SessionContent: View {
         return nil
     }
 
+    private var target: SessionTarget { controller.target }
+
+    private func openFiles() {
+        menu.close(keyboardBack: false)
+        filesPanel = controller.filesPanel(workingDirectory: Self.debugWorkingDirectory)
+    }
+
+    /// Ending a live session asks once (it isn't on its way out by itself); a session
+    /// that is already over closes at once.
+    private func requestEnd() {
+        menu.close(keyboardBack: false)
+        guard SessionManager.isLive(controller) else {
+            manager.end(controller.id)
+            return
+        }
+        confirmation = SessionManager.endConfirmation(for: controller) { [manager, controller] in
+            manager.end(controller.id)
+        }
+    }
+
     var body: some View {
-        TerminalScreen(session: session, carrierLabel: carrierLabel, endpoint: endpoint, progress: progress,
-                       inputEnabled: hostKeyPrompter.request == nil && credentialPrompter.request == nil,
-                       resumeActions: resumeActions,
-                       onFiles: SessionFiles.isOffered(state: session.state)
-                           ? { filesPanel = files(Self.debugWorkingDirectory ?? $0) } : nil,
-                       onClose: close)
+        TerminalScreen(session: session, terminal: controller.terminal, controls: controller.controls,
+                       carrierLabel: target.carrierLabel, endpoint: target.endpoint, progress: controller.progress,
+                       inputEnabled: hostKeyPrompter.request == nil && credentialPrompter.request == nil
+                           && !menu.isOpen && confirmation == nil,
+                       resumeActions: controller.resumeActions,
+                       endedNote: controller.closedInBackground == nil ? nil : .closedInBackground,
+                       othersNeedingAttention: manager.attentionCount(excluding: controller.id),
+                       onMenu: { menu.isOpen ? menu.close() : menu.open(controller.controls) },
+                       onHosts: { manager.leave() },
+                       onFiles: SessionFiles.isOffered(state: session.state) ? { _ in openFiles() } : nil,
+                       onSwipe: { forward in manager.showNeighbour(forward: forward) },
+                       onClose: { manager.end(controller.id) })
+            .overlay {
+                SessionMenuOverlay(menu: menu, manager: manager, current: controller,
+                                   files: SessionFiles.isOffered(state: session.state) ? openFiles : nil,
+                                   end: requestEnd)
+            }
+            .confirmationPanel($confirmation)
+            #if DEBUG
+            .task { await applyDebugMenu() }
+            #endif
             .sheet(item: $filesPanel) { panel in
                 FileBrowserView(target: panel.target, handoff: panel.handoff)
                     .environment(\.palette, p)
@@ -369,5 +573,62 @@ private struct SessionContent: View {
                         .id(request.id)
                 }
             }
+    }
+
+    #if DEBUG
+    private static var debugFilesPressed = false
+    private static var debugMenuShown = false
+
+    /// -debugSessionFiles: open Files once, ~3 s after the session runs (time for a
+    /// working directory typed with -debugType to be reported). -debugSessionMenu: open
+    /// the session menu (and with -debugEndSession, ask to end the session).
+    private func applyDebugMenu() async {
+        if LaunchOptions.sessionFiles != nil, !Self.debugFilesPressed {
+            for _ in 0..<300 where session.state != .running { try? await Task.sleep(nanoseconds: 100_000_000) }
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Self.debugFilesPressed, session.state == .running else { return }
+            Self.debugFilesPressed = true
+            openFiles()
+        }
+        if LaunchOptions.sessionMenu, !Self.debugMenuShown {
+            Self.debugMenuShown = true
+            try? await Task.sleep(nanoseconds: UInt64((LaunchOptions.sessionMenuAfter ?? 2.5) * 1_000_000_000))
+            if LaunchOptions.endSession {
+                requestEnd()
+            } else {
+                menu.open(controller.controls)
+            }
+        }
+    }
+    #endif
+}
+
+/// Whether the session menu is open. The keyboard goes down while it is (typing would go
+/// to the terminal underneath) and comes back when it closes, if it was up.
+@MainActor
+final class SessionMenu: ObservableObject {
+    @Published private(set) var isOpen = false
+    private var keyboardWasUp = false
+    private weak var controls: TerminalControls?
+
+    func open(_ controls: TerminalControls) {
+        guard !isOpen else { return }
+        self.controls = controls
+        let view = controls.view
+        keyboardWasUp = view?.isFirstResponder ?? false
+        if keyboardWasUp { _ = view?.resignFirstResponder() }
+        isOpen = true
+    }
+
+    /// `keyboardBack` false: something else takes over (Files, another session).
+    func close(keyboardBack: Bool = true) {
+        guard isOpen else { return }
+        isOpen = false
+        guard keyboardBack, keyboardWasUp else { return }
+        keyboardWasUp = false
+        DispatchQueue.main.async { [weak self] in
+            guard let view = self?.controls?.view, view.window != nil else { return }
+            _ = view.becomeFirstResponder()
+        }
     }
 }

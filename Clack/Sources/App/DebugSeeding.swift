@@ -44,8 +44,9 @@ enum DebugSeeding {
             await seedSampleKeys(into: hosts)
         }
 
-        if let spec = LaunchOptions.seedHost {
-            await seedHost(spec, into: hosts)
+        // Several hosts: specs separated by ";" (all with the same debug key).
+        for spec in (LaunchOptions.seedHost ?? "").split(separator: ";") {
+            await seedHost(String(spec), into: hosts)
         }
     }
 
