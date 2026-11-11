@@ -20,8 +20,10 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Clack connects to SSH servers on your local network.</string>
+	<string>Clack connects to SSH and mosh servers on your local network.</string>
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>
