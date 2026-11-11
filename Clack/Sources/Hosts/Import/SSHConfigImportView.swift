@@ -402,8 +402,10 @@ struct SSHConfigImportView: View {
     }
     #endif
 
-    /// The example config for screenshots and debug runs: invented names, documentation
-    /// addresses (RFC 5737), and a host the sample hosts already have (nas).
+    #if DEBUG
+    /// The example config for screenshots, debug runs and tests (debug builds only):
+    /// invented names, documentation addresses (RFC 5737), and a host the sample hosts
+    /// already have (nas).
     static let debugSample = """
     # Work
     Include ~/.ssh/config.d/*
@@ -439,6 +441,7 @@ struct SSHConfigImportView: View {
         AddKeysToAgent yes
         Compression yes
     """
+    #endif
 }
 
 /// One host on the preview: switch, name, address, route, forwards, sign-in, and for a
