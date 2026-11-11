@@ -35,6 +35,13 @@ public enum SSHChannelType: Equatable, Sendable {
 
     /// "Forwarded TCP/IP" is a connection that was accepted from a listening socket and is being forwarded to the client.
     case forwardedTCPIP(ForwardedTCPIP)
+
+    // CLACK PATCH (agent forwarding): OpenSSH's "auth-agent@openssh.com" (PROTOCOL §2.1).
+    /// "auth-agent@openssh.com": the server opens one for each program that talks to the
+    /// SSH agent forwarded from the client (after an ``SSHChannelRequestEvent/AgentForwardingRequest``).
+    /// The channel carries the SSH agent protocol; the client is the agent.
+    case agentForwarding
+    // END CLACK PATCH
 }
 
 extension SSHChannelType {
@@ -129,6 +136,8 @@ extension SSHChannelType {
                     originatorAddress: message.originatorAddress
                 )
             )
+        case .agentForwarding:  // CLACK PATCH (agent forwarding)
+            self = .agentForwarding
         }
     }
 }
@@ -154,6 +163,8 @@ extension SSHMessage.ChannelOpenMessage.ChannelType {
                     originatorAddress: data.originatorAddress
                 )
             )
+        case .agentForwarding:  // CLACK PATCH (agent forwarding)
+            self = .agentForwarding
         }
     }
 }

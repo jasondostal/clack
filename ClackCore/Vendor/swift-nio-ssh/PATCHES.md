@@ -7,12 +7,14 @@ release and upstream `main` when vendored on 2026-11-11), Apache License 2.0
 client and server and the benchmarks are not. The commit "Vendor swift-nio-ssh 0.15.1,
 unchanged" holds the pristine copy, so `git diff` against it shows the whole patch.
 
-Why vendor: 0.15.1 has no RSA keys or signatures and no keyboard-interactive user
-authentication, and no public extension point for either (key types and user auth
-offers are closed enums). Clack needs both, and does not depend on third-party forks.
+Why vendor: 0.15.1 has no RSA keys or signatures, no keyboard-interactive user
+authentication and no agent forwarding, and no public extension point for any of them
+(key types, user auth offers, channel types and channel requests are closed enums).
+Clack needs all three, and does not depend on third-party forks.
 
 Every changed region is marked `CLACK PATCH` (to `END CLACK PATCH` where it spans more
-than a line). Three files are new and entirely Clack's (`*+Clack.swift`).
+than a line). Four source files are new and entirely Clack's (`*+Clack.swift`), and one
+test file (`Tests/NIOSSHTests/AgentForwardingClackTests.swift`).
 
 ## What it changes
 
@@ -58,20 +60,41 @@ than a line). Three files are new and entirely Clack's (`*+Clack.swift`).
   `.keyboardInteractive` and `.keyboardInteractiveResponse`, and
   `NIOSSHUserAuthenticationOutcome.keyboardInteractive(challenge)` sends questions.
 
+**Agent forwarding (OpenSSH PROTOCOL §2.1)** (`Agent+Clack.swift`)
+
+- `SSHChannelType.agentForwarding` (new public case): the `auth-agent@openssh.com`
+  channel a server opens for each program that talks to the forwarded agent. It is
+  parsed and written (no type-specific data) and reaches a client's
+  `inboundChildChannelInitializer` with that type. Other unknown channel types are still
+  refused by the parser, as upstream does.
+- `SSHChannelRequestEvent.AgentForwardingRequest` (new, public): the
+  `auth-agent-req@openssh.com` session channel request (no data beyond want-reply). A
+  child channel sends it from `triggerUserOutboundEvent`, and a received one is fired
+  as this event (a server sees it; a refusal comes back as `ChannelFailureEvent`).
+- `NIOSSHPrivateKey.agentSignature(for:rsaAlgorithm:)` (new, public) signs arbitrary
+  data the way an agent answers `SSH_AGENTC_SIGN_REQUEST` (draft-miller-ssh-agent
+  §4.5) and returns the wire-format signature; RSA only with rsa-sha2-256/512
+  (`AgentRSASignatureAlgorithm` has no SHA-1). `isRSAKey` (new, public) tells RSA keys
+  apart. The agent protocol itself is Clack's (`ClackSSH/SSHAgent.swift`), not here.
+
 **Upstream tests**
 
 Two adjustments, both marked: `HostKeyTests.testUnrecognisedKey` uses `ssh-dss` as its
 unknown key type (`ssh-rsa` is known now), and four exhaustive switches in
 `UserAuthenticationStateMachineTests` gained the new `.infoRequest` case. All 346
-upstream tests pass: `cd ClackCore/Vendor/swift-nio-ssh && swift test`.
+upstream tests pass, with the 6 of `AgentForwardingClackTests` beside them (bytes laid
+out by hand from PROTOCOL §2.1, the request and an agent channel end to end in memory,
+a refused agent channel, agent signatures verified): 352 in all,
+`cd ClackCore/Vendor/swift-nio-ssh && swift test`.
 
 Clack's own tests of the patch are in `ClackCore/Tests/ClackSSHTests`
 (`NIOSSHPatchTests`: bytes laid out from the RFCs; `KeyboardInteractiveTests`,
-`OpenSSHRSATests`, `RSAKeyTests`, `LocalSSHDTests`: end to end).
+`OpenSSHRSATests`, `RSAKeyTests`, `LocalSSHDTests`: end to end; `SSHAgentTests` and
+`AgentForwardingTests`: the agent protocol, and forwarding against real OpenSSH).
 
 ## Updating
 
 To move to a newer upstream: copy its `Sources/NIOSSH` and `Tests/NIOSSHTests` over
 these, re-apply the `CLACK PATCH` regions (the three `+Clack.swift` files carry most of
 the code), run both test suites, and update the version above. If upstream ever ships
-RSA or keyboard-interactive itself, drop the matching part of this patch.
+RSA, keyboard-interactive or agent forwarding itself, drop the matching part of this patch.
