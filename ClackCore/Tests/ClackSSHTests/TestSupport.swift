@@ -143,6 +143,8 @@ actor EventLog {
     private func append(_ event: TransportEvent) {
         switch event {
         case .output(let data): output.append(data)
+        case .connectivity:
+            break
         case .closed(let error): closes.append(error)
         }
         check()

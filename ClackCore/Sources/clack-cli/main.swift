@@ -262,6 +262,8 @@ for await event in transport.events {
     switch event {
     case .output(let data):
         writeAll(STDOUT_FILENO, data)
+    case .connectivity:
+        break
     case .closed(let error):
         if let error {
             RawMode.restore()

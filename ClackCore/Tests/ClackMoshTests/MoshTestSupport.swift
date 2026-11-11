@@ -132,6 +132,8 @@ actor HeadlessScreen {
         case .output(let data):
             bytes.append(data)
             terminal.feed(byteArray: [UInt8](data))
+        case .connectivity:
+            break
         case .closed(let error):
             closes.append(error)
         }

@@ -154,6 +154,8 @@ final class TerminalSession: ObservableObject {
                 switch event {
                 case .output(let data):
                     self.sink?.feed(data)
+                case .connectivity:
+                    break
                 case .closed(let error):
                     closedError = .some(error)
                 }

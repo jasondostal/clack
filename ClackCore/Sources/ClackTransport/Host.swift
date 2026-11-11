@@ -11,10 +11,13 @@ public struct HostProfile: Identifiable, Equatable, Sendable, Codable {
     public var auth: AuthMethod
     /// Command to run instead of a login shell, e.g. "tmux new -A -s main". nil = shell.
     public var startupCommand: String?
+    /// How the session is carried once logged in. Login is always SSH.
+    public var carrier: Carrier
 
     public init(
         id: UUID = UUID(), name: String, hostname: String, port: Int = 22,
-        username: String, auth: AuthMethod, startupCommand: String? = nil
+        username: String, auth: AuthMethod, startupCommand: String? = nil,
+        carrier: Carrier = .ssh
     ) {
         self.id = id
         self.name = name
@@ -23,7 +26,29 @@ public struct HostProfile: Identifiable, Equatable, Sendable, Codable {
         self.username = username
         self.auth = auth
         self.startupCommand = startupCommand
+        self.carrier = carrier
     }
+
+    // Hosts saved before `carrier` existed decode as plain SSH.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        hostname = try c.decode(String.self, forKey: .hostname)
+        port = try c.decode(Int.self, forKey: .port)
+        username = try c.decode(String.self, forKey: .username)
+        auth = try c.decode(AuthMethod.self, forKey: .auth)
+        startupCommand = try c.decodeIfPresent(String.self, forKey: .startupCommand)
+        carrier = try c.decodeIfPresent(Carrier.self, forKey: .carrier) ?? .ssh
+    }
+}
+
+public enum Carrier: String, Equatable, Sendable, Codable, CaseIterable {
+    /// The terminal runs over the SSH connection itself.
+    case ssh
+    /// SSH logs in and starts mosh-server; the terminal then runs over mosh (UDP),
+    /// which survives sleep and network changes. Needs mosh installed on the server.
+    case mosh
 }
 
 public enum AuthMethod: Equatable, Sendable, Codable {

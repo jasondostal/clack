@@ -18,8 +18,19 @@ public struct TerminalSize: Equatable, Sendable, Codable {
 public enum TransportEvent: Sendable {
     /// Raw bytes from the remote side, to be fed to the terminal emulator unmodified.
     case output(Data)
+    /// The link's health changed. Only carriers that can outlive a dead network (mosh)
+    /// send this; an SSH session just closes. Never sent after `.closed`.
+    case connectivity(Connectivity)
     /// The session ended. `nil` error = clean exit (remote shell exited / user closed).
     case closed(Error?)
+}
+
+public enum Connectivity: Equatable, Sendable {
+    /// We are hearing from the server.
+    case live
+    /// Nothing heard from the server since this time; the session is still open and
+    /// will resume by itself if the network comes back.
+    case stalled(since: Date)
 }
 
 /// A live terminal session, whatever carries it (SSH now, mosh later, a scripted
