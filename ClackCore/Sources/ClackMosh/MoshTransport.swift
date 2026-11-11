@@ -76,6 +76,8 @@ public final class MoshTransport: TerminalTransport, @unchecked Sendable {
     private var pathSignature: String?
     private var finished = false
     private var closeWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Datagrams that arrived on a socket we had already moved away from.
+    private(set) var datagramsOnRetiredLinks = 0
     private var contactWaiter: CheckedContinuation<Void, Error>?
 
     static let keepRetiredLinks: UInt64 = 10_000
@@ -285,7 +287,11 @@ public final class MoshTransport: TerminalTransport, @unchecked Sendable {
         linkID += 1
         let id = linkID
         let events = LinkEvents(
-            datagram: { [weak self] data in self?.received(data) },
+            datagram: { [weak self] data in
+                guard let self else { return }
+                if id != self.linkID { self.datagramsOnRetiredLinks += 1 }
+                self.received(data)
+            },
             failed: { [weak self] in
                 guard let self, !self.finished, id == self.linkID else { return }
                 self.perform(self.core.linkFailed(now: Self.now()))
@@ -345,7 +351,8 @@ public final class MoshTransport: TerminalTransport, @unchecked Sendable {
                 if core.session.heardFromServer { c.resume(); return }
                 if finished { c.resume(throwing: TransportError.closed); return }
                 contactWaiter = c
-                queue.asyncAfter(deadline: .now() + timeout) { [self] in
+                queue.asyncAfter(deadline: .now() + timeout) { [weak self] in
+                    guard let self else { return }
                     if let waiter = contactWaiter {
                         contactWaiter = nil
                         waiter.resume(throwing: TransportError.connectFailed("timeout"))

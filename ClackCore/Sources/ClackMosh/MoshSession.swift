@@ -29,8 +29,7 @@
 // "prospective resend", so a lost frame does not matter).
 //
 // Which old_num values we can apply is decided by the caller (`holds`): HostScreens
-// keeps the newest state plus, optionally, the server's throwaway state and the chain
-// between them (see HostScreens.swift). We never ack a state we did not apply, so a
+// keeps every state received from the server's throwaway_num on (see HostScreens.swift). We never ack a state we did not apply, so a
 // diff we cannot apply only costs latency: the server falls back to our acked state
 // once its optimistic guesses expire (its RTO + 100 ms), or sooner after a re-ack.
 //
@@ -42,7 +41,10 @@
 // screen stalled ~3 s. So we deviate: every newly applied host state, empty or not,
 // is acked at once, and a diff based on a state OLDER than ours (our ack was lost)
 // triggers an immediate re-ack. Cost: one small upstream datagram per received frame
-// (the server sends at most ~50 frames/s). Skips now only follow real loss/reordering.
+// (the server sends at most ~50 frames/s). On a LAN, skips then only follow real
+// loss/reordering; on a slow link the server's frames still race our acks (a frame
+// sent within ~1 RTT of the previous one is based on our previous state), which is
+// what holding older states absorbs.
 //
 // Sender timing (what makes a well-behaved peer):
 //   send interval = ceil(SRTT / 2) clamped to [20, 250] ms (about two frames per RTT)
