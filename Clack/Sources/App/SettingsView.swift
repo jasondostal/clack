@@ -23,6 +23,12 @@ struct SettingsView: View {
                 try? await Task.sleep(nanoseconds: 300_000_000)
                 proxy.scrollTo(SyncSettingsSection.id, anchor: .top)
             }
+            .task {
+                // -debugSettingsSection lock|bell: open at App lock or Bell.
+                guard let id = SettingsView.debugSection else { return }
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                proxy.scrollTo(id, anchor: .top)
+            }
             #endif
         }
     }
@@ -64,6 +70,8 @@ struct SettingsView: View {
                 .cardBackground()
                 SectionNote("The bolt in the session bar shows it working: outline while armed, filled while predicted typing is on screen, struck through when off.")
             }
+            AppLockSettingsSection(lock: .shared).id(AppLockSettingsSection.id)
+            BellSettingsSection().id(BellSettingsSection.id)
             SyncSettingsSection(confirmation: $confirmation).id(SyncSettingsSection.id)
             PanelSection("About") {
                 VStack(spacing: 0) {

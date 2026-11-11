@@ -12,7 +12,8 @@ Mosh needs mosh-server installed on the host and UDP ports 60000-61000 open to t
 
 PERMISSIONS
 - Local network: asked the first time the user connects to a host on the local network.
-- Face ID: only for Secure Enclave keys set to "Ask each time".
+- Face ID: only for App Lock (Settings > App lock, off by default: Clack asks for Face ID or the passcode when it opens) and for Secure Enclave keys set to "Ask each time".
+- Notifications: asked only when the user turns on Settings > Bell > Notify on bell (off by default). They are local notifications, posted on the device when a terminal session rings its bell while Clack is not on screen; no push, no server. To see one in the demo session, turn the setting on, type "bell 5", then leave the app.
 - Add to Photos: only if the user picks Save Image in the share sheet for a downloaded file.
 
 KEYS AND PRIVACY

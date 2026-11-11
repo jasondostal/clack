@@ -9,8 +9,10 @@ struct ClackApp: App {
     @StateObject private var snippets: SnippetStore
     @StateObject private var theme = ThemeStore()
     @StateObject private var sync: CloudSync
+    @StateObject private var lock = AppLock.shared
 
     init() {
+        BellNotifications.install()
         #if DEBUG
         if LaunchOptions.freshHosts {
             for file in ["hosts.json", "host-activity.json"] {
@@ -42,6 +44,7 @@ struct ClackApp: App {
                 .environment(\.palette, theme.palette)
                 .preferredColorScheme(.dark)
                 .tint(theme.palette.accent.color)
+                .modifier(AppLockHost(lock: lock, theme: theme))
         }
     }
 }

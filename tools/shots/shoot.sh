@@ -233,3 +233,28 @@ for P in $PALETTES; do
 done
 xcrun simctl terminate "$DEVICE" "$BUNDLE" >/dev/null 2>&1 || true
 xcrun simctl status_bar "$DEVICE" clear >/dev/null 2>&1 || true
+
+# --- App lock and the bell ---
+# Appended block; re-arms the status bar the cleanup above cleared. The lock runs on a
+# stand-in authenticator (-debugLock*: the simulator has no passcode), never saved.
+xcrun simctl status_bar "$DEVICE" override --time 9:41 --batteryState charged --batteryLevel 100 >/dev/null 2>&1 || true
+for P in $PALETTES; do
+    # Cold launch with App Lock on: the unlock is cancelled, so the Unlock key waits.
+    shoot lock -debugLock YES
+    # Over a session: the lock screen covers the terminal and its keyboard.
+    shoot lock-session -debugLock YES -demo YES
+    shoot lock-lockout -debugLock YES -debugLockResult lockout
+    shoot lock-touchid -debugLock YES -debugLockDevice touchID
+    # Settings: App lock off, on (unlocked first, so the grace keys show), no passcode.
+    shoot settings-lock -debugSettings YES -debugSettingsSection lock
+    shoot settings-lock-on -debugSettings YES -debugSettingsSection lock -debugLock YES -debugLockResult success
+    shoot settings-lock-nopasscode -debugSettings YES -debugSettingsSection lock -debugLockDevice noPasscode
+    # Settings: Bell, and the note when iOS has notifications off for Clack.
+    shoot settings-bell -debugSettings YES -debugSettingsSection bell
+    shoot settings-bell-denied -debugSettings YES -debugSettingsSection bell -debugBellPermission denied
+done
+# The permission question appears only when the switch is turned on (once per install,
+# so it goes last and in one palette).
+P=a shoot bell-permission -debugSettings YES -debugSettingsSection bell -debugBellNotify YES
+xcrun simctl terminate "$DEVICE" "$BUNDLE" >/dev/null 2>&1 || true
+xcrun simctl status_bar "$DEVICE" clear >/dev/null 2>&1 || true

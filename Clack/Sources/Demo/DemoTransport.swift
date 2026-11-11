@@ -267,6 +267,8 @@ final class DemoTransport: PredictiveTransport, @unchecked Sendable {
                 "  ls      the demo home folder (ls -a, ls -l, ls -la)",
                 "  colors  the test screen again",
                 "  size    terminal size in cells",
+                "  bell    ring the terminal bell (bell 5: in 5 seconds)",
+                "  title   set the window title (title build done)",
                 "  clear   clear the screen",
                 "  exit    end the session",
                 "Typed keys echo; control keys show as ^X.",
@@ -281,6 +283,19 @@ final class DemoTransport: PredictiveTransport, @unchecked Sendable {
             return "\(size.cols) cols x \(size.rows) rows\r\n"
         case "clear":
             return "\u{1b}[H\u{1b}[2J"
+        case "bell":
+            return "\u{07}"
+        case _ where command.hasPrefix("bell "):
+            // Later, so there's time to leave the app (bell notifications).
+            guard let seconds = Double(command.dropFirst(5).trimmingCharacters(in: .whitespaces)),
+                  seconds >= 0, seconds <= 600 else { return "usage: bell [seconds]\r\n" }
+            DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { [weak self] in
+                guard let self else { return }
+                self.lock.withLock { if !self.isClosed { self.emit("\u{07}") } }
+            }
+            return Self.dim("bell in \(command.dropFirst(5).trimmingCharacters(in: .whitespaces)) s") + "\r\n"
+        case _ where command.hasPrefix("title "):
+            return "\u{1b}]2;" + String(command.dropFirst(6).filter { (0x20..<0x7f).contains($0.asciiValue ?? 0) }) + "\u{1b}\\"
         default:
             return "demo: \(command): not a real shell (try help)\r\n"
         }

@@ -16,6 +16,8 @@ service the request in real time. Checked against the code on 2026-11-11:
 | Keys and saved passwords, only if the user turns on Sync keys and passwords | The user's iCloud Keychain (`kSecAttrSynchronizable`, Clack/Sources/Credentials) | No: end-to-end encrypted by Apple; the developer has no access. Off by default. |
 | Secure Enclave keys | Nowhere: created in the Secure Enclave, stored this-device-only, never synced | No |
 | Suspended mosh session state (for resume) | The device's own Keychain (Clack/Sources/Resume/ResumeStorage.swift) | No |
+| Bell notifications (host name, the terminal's title) | Nowhere: local notifications, made and shown on the device (`UNUserNotificationCenter`, Clack/Sources/Notifications); no push, no APNs registration | No |
+| App Lock (Face ID / Touch ID / passcode) | Nowhere: `LocalAuthentication` answers yes or no on the device; Clack never sees biometric data | No |
 
 Verified by grep: no `URLSession` and no HTTP(S) endpoint in Clack/Sources or
 ClackCore/Sources (the only URLs are the acknowledgements' project links, shown as text);
