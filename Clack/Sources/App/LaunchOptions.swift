@@ -12,6 +12,12 @@ import Foundation
 ///                                 for you so the retry prompt shows
 ///     -demoStall YES              demo link reports "stalled" about 1 s in and
 ///                                 "live" again at 25 s (the link-health banner)
+///     -demoEchoDelay <seconds>    demo echoes typing this late and predicts it
+///                                 meanwhile (predicted local echo, as over a slow
+///                                 link); its history then shows the screenshot line
+///     -demoPredictFlagged YES     with -demoEchoDelay: predictions are underlined
+///     -predictionMode adaptive|always|never
+///                                 the prediction setting, for this run only
 ///
 /// Debug builds only:
 ///
@@ -25,6 +31,7 @@ import Foundation
 ///     -debugAutoTrustNew YES      trust never-seen host keys without asking
 ///                                 (a CHANGED key still asks)
 ///     -debugType <text>           type this once the session is running ("\n" = return)
+///     -debugTypeInterval <ms>     type it one key at a time, this far apart
 ///     -debugOrientation landscape rotate the interface (simctl can't rotate)
 ///     -debugEditor YES|<name>     open the host editor: new host, or the saved host
 ///                                 with that name
@@ -34,6 +41,9 @@ import Foundation
 ///     -debugKeys YES              open the keys screen
 ///     -debugSaveOffer user@host[:port]
 ///                                 show the "save this host?" offer on the hosts list
+///     -debugFontSize <points>     terminal font size (default 13)
+///     -debugMoshDelay <ms>        mosh sessions add this one-way delay in each
+///                                 direction on our side (a slow link to a near server)
 enum LaunchOptions {
     private static var defaults: UserDefaults { .standard }
 
@@ -42,6 +52,11 @@ enum LaunchOptions {
     static var demoHostKey: String? { defaults.string(forKey: "demoHostKey") }
     static var demoAuth: String? { defaults.string(forKey: "demoAuth") }
     static var demoStall: Bool { defaults.bool(forKey: "demoStall") }
+    static var demoEchoDelay: Double? {
+        let value = defaults.double(forKey: "demoEchoDelay")
+        return value > 0 ? value : nil
+    }
+    static var demoPredictFlagged: Bool { defaults.bool(forKey: "demoPredictFlagged") }
 
     #if DEBUG
     static var sampleHosts: Bool { defaults.bool(forKey: "debugSampleHosts") }
@@ -55,6 +70,15 @@ enum LaunchOptions {
     static var knownHosts: Bool { defaults.bool(forKey: "debugKnownHosts") }
     static var keys: Bool { defaults.bool(forKey: "debugKeys") }
     static var saveOffer: String? { defaults.string(forKey: "debugSaveOffer") }
+    static var fontSize: CGFloat {
+        let value = defaults.double(forKey: "debugFontSize")
+        return value > 0 ? CGFloat(value) : 13
+    }
+    static var moshDelay: Int { max(0, defaults.integer(forKey: "debugMoshDelay")) }
+    static var typeInterval: Double? {
+        let ms = defaults.double(forKey: "debugTypeInterval")
+        return ms > 0 ? ms / 1000 : nil
+    }
     static var typeOnStart: Data? {
         defaults.string(forKey: "debugType").map { Data($0.replacingOccurrences(of: "\\n", with: "\r").utf8) }
     }
@@ -66,5 +90,8 @@ enum LaunchOptions {
     #else
     static var autoTrustNew: Bool { false }
     static var typeOnStart: Data? { nil }
+    static var typeInterval: Double? { nil }
+    static var fontSize: CGFloat { 13 }
+    static var moshDelay: Int { 0 }
     #endif
 }

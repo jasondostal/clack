@@ -41,10 +41,15 @@ public struct MoshConnectOptions: Sendable {
     public var serverPorts: ClosedRange<UInt16>?
     /// Initial prediction display mode (changeable later with `setPredictionDisplay`).
     public var predictionDisplay: PredictionDisplay
+    /// Testing aid: delay every datagram by this many milliseconds in each direction
+    /// (on our side only), to feel a slow link to a nearby server. 0 = off.
+    public var simulatedOneWayDelay: Int
 
-    public init(serverPorts: ClosedRange<UInt16>? = nil, predictionDisplay: PredictionDisplay = .adaptive) {
+    public init(serverPorts: ClosedRange<UInt16>? = nil, predictionDisplay: PredictionDisplay = .adaptive,
+                simulatedOneWayDelay: Int = 0) {
         self.serverPorts = serverPorts
         self.predictionDisplay = predictionDisplay
+        self.simulatedOneWayDelay = simulatedOneWayDelay
     }
 }
 
@@ -99,6 +104,9 @@ public final class MoshTransport: TerminalTransport, @unchecked Sendable {
         var seams = ConnectOptions()
         seams.server.udpPorts = options.serverPorts
         seams.predictionDisplay = options.predictionDisplay
+        if options.simulatedOneWayDelay > 0 {
+            seams.linkFactory = DelayedLink.factory(oneWayMilliseconds: options.simulatedOneWayDelay)
+        }
         return try await connect(host: host, credential: credential, size: size, knownHostKey: knownHostKey,
                                  validateHostKey: validateHostKey, options: seams)
     }

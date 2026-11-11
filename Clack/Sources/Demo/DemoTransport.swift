@@ -1,5 +1,6 @@
 import Foundation
 import ClackTransport
+import SwiftTerm
 
 /// A local, scripted `TerminalTransport`: no network. Prints an ANSI test screen
 /// and runs a tiny line editor that echoes what is typed, so the terminal can be
@@ -7,7 +8,11 @@ import ClackTransport
 ///
 /// Follows the protocol rules: output is yielded in order, the stream ends with
 /// exactly one `.closed`, and `send`/`resize` after close throw `.closed`.
-final class DemoTransport: TerminalTransport, @unchecked Sendable {
+///
+/// With an `EchoScript` it behaves like a slow link: typing echoes `delay` seconds
+/// late, and meanwhile it predicts printable keys at the end of the line the way the
+/// mosh engine does, so predicted echo can be seen and screenshotted with no server.
+final class DemoTransport: PredictiveTransport, @unchecked Sendable {
     let events: AsyncStream<TransportEvent>
     private let continuation: AsyncStream<TransportEvent>.Continuation
 
@@ -31,11 +36,54 @@ final class DemoTransport: TerminalTransport, @unchecked Sendable {
         static let screenshot = StallScript(stallAfter: 1, silentFor: 8, liveAfter: 25)
     }
 
-    init(size: TerminalSize, stall: StallScript? = nil) {
+    /// Echo late and predict meanwhile.
+    struct EchoScript: Sendable {
+        var delay: Double
+        /// Underline predictions (as on a very slow link).
+        var flagged = false
+    }
+
+    private let echo: EchoScript?
+    private let predictions: AsyncStream<EchoPrediction>
+    private let predictionContinuation: AsyncStream<EchoPrediction>.Continuation
+    private let echoQueue = DispatchQueue(label: "clack.demo.echo")
+    /// What the app's terminal shows, to know where predictions go (echo mode only).
+    private var mirror: Terminal?
+    private let mirrorDelegate = MirrorDelegate()
+    private var outputCount = 0
+    private var resizeCount = 0
+    private var predicted: [EchoPrediction.Cell] = []
+    /// Chunks with unpredictable keys (return, control keys) still on their way:
+    /// nothing is predicted until they have been echoed.
+    private var barriers = 0
+    /// How many cells each chunk still on its way predicted, oldest first.
+    private var chunkPredictions: [Int] = []
+    private var predictionMode = PredictionMode.adaptive
+
+    /// The line the echo demo starts with, then types again for the screenshots.
+    static let echoDemoLine = "echo predicted text"
+
+    init(size: TerminalSize, stall: StallScript? = nil, echo: EchoScript? = nil) {
         (events, continuation) = AsyncStream.makeStream(of: TransportEvent.self, bufferingPolicy: .unbounded)
+        (predictions, predictionContinuation) = AsyncStream.makeStream(of: EchoPrediction.self,
+                                                                       bufferingPolicy: .bufferingNewest(1))
         self.size = size
+        self.echo = echo
+        if echo != nil {
+            var options = TerminalOptions.default
+            options.cols = max(size.cols, 1)
+            options.rows = max(size.rows, 1)
+            options.scrollback = 10_000
+            mirror = Terminal(delegate: mirrorDelegate, options: options)
+        }
         lock.withLock {
-            emit(Self.testScreen(size: size) + Self.prompt)
+            if echo != nil {
+                // A steady block caret, so a screenshot shows it unless it is hidden.
+                emit("\u{1b}[2 q" + Self.testScreen(size: size) + Self.prompt + Self.echoDemoLine + "\r\n"
+                     + "predicted text\r\n" + Self.prompt)
+            } else {
+                emit(Self.testScreen(size: size) + Self.prompt)
+            }
         }
         if let stall {
             DispatchQueue.global().asyncAfter(deadline: .now() + stall.stallAfter) { [weak self] in
@@ -56,28 +104,109 @@ final class DemoTransport: TerminalTransport, @unchecked Sendable {
     }
 
     func send(_ bytes: Data) async throws {
+        if let echo {
+            try lock.withLock {
+                guard !isClosed else { throw TransportError.closed }
+                predict(bytes)
+            }
+            echoQueue.asyncAfter(deadline: .now() + echo.delay) { [weak self] in self?.echoLate(bytes) }
+            return
+        }
         try lock.withLock {
             guard !isClosed else { throw TransportError.closed }
-            var out: [UInt8] = []
-            var shouldClose = false
-            if bytes.first == 0x1b {
-                // One key press of the escape kind (esc, arrows, function keys) per send.
-                out += Self.dim("<\(Self.describeEscape(Array(bytes)))>").utf8
-            } else {
-                for byte in bytes {
-                    if handle(byte, into: &out) { shouldClose = true; break }
-                }
-            }
-            emit(bytes: out)
-            if shouldClose { finishLocked(error: nil) }
+            echoLocked(bytes)
         }
+    }
+
+    private func echoLate(_ bytes: Data) {
+        lock.withLock {
+            guard !isClosed else { return }
+            echoLocked(bytes)
+            // The echo is on screen now: those predictions are done.
+            if Self.printablePrefix(bytes) < bytes.count { barriers = max(0, barriers - 1) }
+            let done = chunkPredictions.isEmpty ? 0 : chunkPredictions.removeFirst()
+            predicted.removeFirst(min(done, predicted.count))
+            publishPrediction()
+        }
+    }
+
+    private func echoLocked(_ bytes: Data) {
+        var out: [UInt8] = []
+        var shouldClose = false
+        if bytes.first == 0x1b {
+            // One key press of the escape kind (esc, arrows, function keys) per send.
+            out += Self.dim("<\(Self.describeEscape(Array(bytes)))>").utf8
+        } else {
+            for byte in bytes {
+                if handle(byte, into: &out) { shouldClose = true; break }
+            }
+        }
+        emit(bytes: out)
+        if shouldClose { finishLocked(error: nil) }
     }
 
     func resize(_ newSize: TerminalSize) async throws {
         try lock.withLock {
             guard !isClosed else { throw TransportError.closed }
             size = newSize
+            resizeCount += 1
+            mirror?.resize(cols: max(newSize.cols, 1), rows: max(newSize.rows, 1))
+            predicted = []
+            chunkPredictions = chunkPredictions.map { _ in 0 }
+            publishPrediction()
         }
+    }
+
+    // MARK: - Predictions (echo mode)
+
+    func predictionUpdates() -> AsyncStream<EchoPrediction> { predictions }
+
+    func setPredictionMode(_ mode: PredictionMode) async {
+        lock.withLock {
+            predictionMode = mode
+            if mode == .never {
+                predicted = []
+                chunkPredictions = chunkPredictions.map { _ in 0 }
+            }
+            publishPrediction()
+        }
+    }
+
+    /// Printable ASCII at the end of the line, never into the last column; anything
+    /// else stops predicting until it has been echoed.
+    private func predict(_ bytes: Data) {
+        guard let mirror else { return }
+        let printable = Self.printablePrefix(bytes)
+        var made = 0
+        defer {
+            if printable < bytes.count { barriers += 1 }
+            chunkPredictions.append(made)
+            publishPrediction()
+        }
+        guard predictionMode != .never, barriers == 0 else { return }
+        let cursor = mirror.getCursorLocation()
+        for byte in bytes.prefix(printable) {
+            let col = (predicted.last?.col ?? cursor.x - 1) + 1
+            guard col < mirror.cols - 1 else { return }
+            predicted.append(EchoPrediction.Cell(row: cursor.y, col: col, text: String(UnicodeScalar(byte)),
+                                                 flagged: echo?.flagged ?? false))
+            made += 1
+        }
+    }
+
+    private func publishPrediction() {
+        let cursor = predicted.last.map { EchoPrediction.Position(row: $0.row, col: $0.col + 1) }
+        predictionContinuation.yield(EchoPrediction(cells: predicted, cursor: cursor, afterOutput: outputCount,
+                                                    afterResizes: resizeCount))
+    }
+
+    private static func printablePrefix(_ bytes: Data) -> Int {
+        if bytes.first == 0x1b { return 0 }
+        return bytes.prefix { (0x20...0x7e).contains($0) }.count
+    }
+
+    private final class MirrorDelegate: TerminalDelegate {
+        func send(source: Terminal, data: ArraySlice<UInt8>) {}
     }
 
     func close() async {
@@ -160,6 +289,8 @@ final class DemoTransport: TerminalTransport, @unchecked Sendable {
 
     private func emit(bytes: [UInt8]) {
         guard !bytes.isEmpty else { return }
+        mirror?.feed(byteArray: bytes)
+        outputCount += 1
         continuation.yield(.output(Data(bytes)))
     }
 
@@ -168,6 +299,7 @@ final class DemoTransport: TerminalTransport, @unchecked Sendable {
         isClosed = true
         continuation.yield(.closed(error))
         continuation.finish()
+        predictionContinuation.finish()
     }
 
     // MARK: - ANSI test screen

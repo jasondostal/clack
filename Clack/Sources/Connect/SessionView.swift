@@ -68,7 +68,9 @@ final class SessionController: ObservableObject {
             self.connector = connector
             factory = demoFactory
         }
-        session = TerminalSession(title: target.title, initialInput: LaunchOptions.typeOnStart, factory: factory)
+        session = TerminalSession(title: target.title, initialInput: LaunchOptions.typeOnStart,
+                                  initialInputInterval: LaunchOptions.typeInterval,
+                                  predictionMode: AppSettings.predictionMode(), factory: factory)
     }
 
     func close() {
@@ -87,7 +89,10 @@ final class SessionController: ObservableObject {
         -> (HostConnector?, TransportFactory) {
         let scenario = LaunchOptions.demoHostKey
         let stall = LaunchOptions.demoStall ? DemoTransport.StallScript.screenshot : nil
-        let makeDemo: @Sendable (TerminalSize) -> DemoTransport = { DemoTransport(size: $0, stall: stall) }
+        let echo = LaunchOptions.demoEchoDelay.map {
+            DemoTransport.EchoScript(delay: $0, flagged: LaunchOptions.demoPredictFlagged)
+        }
+        let makeDemo: @Sendable (TerminalSize) -> DemoTransport = { DemoTransport(size: $0, stall: stall, echo: echo) }
 
         guard let auth = LaunchOptions.demoAuth else {
             let factory: TransportFactory = { size in

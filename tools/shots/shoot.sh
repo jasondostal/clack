@@ -51,6 +51,14 @@ shoot() {
 shoot demo-portrait -demo YES -debugType 'ls -la | grep ~/src\nsize\n'
 # Same session rotated.
 shoot demo-landscape -demo YES -debugOrientation landscape -debugType 'size\n'
+# Predicted local echo: the demo echoes 30 s late and predicts meanwhile. The line it
+# types again is printed for real just above, so glyphs can be compared to the pixel
+# (tools/shots/align.py). The real caret (steady block) is at the prompt; only the
+# predicted cursor, after the predicted text, may show.
+shoot predict-portrait -demo YES -demoEchoDelay 30 -debugType 'echo predicted text'
+shoot predict-flagged -demo YES -demoEchoDelay 30 -demoPredictFlagged YES -debugType 'echo predicted text'
+shoot predict-landscape -demo YES -demoEchoDelay 30 -debugOrientation landscape -debugType 'echo predicted text'
+shoot predict-bigfont -demo YES -demoEchoDelay 30 -debugFontSize 21 -debugType 'echo predicted text'
 # Session that ended (clean exit) showing the reconnect/back panel.
 shoot demo-ended -demo YES -debugType 'exit\n'
 # Trust on first use: new host, then a CHANGED key (default: don't connect).

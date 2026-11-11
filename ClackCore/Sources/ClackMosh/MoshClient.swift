@@ -75,6 +75,8 @@ final class MoshClient {
     private(set) var stats = Stats()
 
     private var outputCount = 0
+    /// `userResize` calls taken (see `PredictionOverlay.afterResizes`).
+    private var resizesTaken = 0
     private var lastOverlay = PredictionOverlay.empty
     private var stalled = false
     private var lastHeardWall = Date()
@@ -124,6 +126,7 @@ final class MoshClient {
 
     func userResize(_ size: TerminalSize, now: UInt64) -> MoshEffects {
         guard !finished, !closing else { return MoshEffects() }
+        resizesTaken += 1
         let cols = max(size.cols, 1), rows = max(size.rows, 1)
         screens.resizeDisplay(cols: cols, rows: rows)
         predictor.resized(frame: session.nextUserStateNum)
@@ -298,8 +301,10 @@ final class MoshClient {
 
     private func publishOverlay(into effects: inout MoshEffects) {
         var overlay = predictor.overlay(truth: screens.display, afterOutput: outputCount)
+        overlay.afterResizes = resizesTaken
         if overlay.isEmpty && lastOverlay.isEmpty { return }
-        if overlay.cells == lastOverlay.cells && overlay.cursor == lastOverlay.cursor { return }
+        if overlay.cells == lastOverlay.cells && overlay.cursor == lastOverlay.cursor
+            && overlay.afterResizes == lastOverlay.afterResizes { return }
         if overlay.isEmpty { overlay.afterOutput = outputCount }
         lastOverlay = overlay
         effects.overlay = overlay
