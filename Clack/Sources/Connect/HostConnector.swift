@@ -68,6 +68,12 @@ struct StoredKeyMaterial: Sendable, Equatable {
 ///
 /// A rejected password or passphrase asks again, showing why; it never retries on
 /// its own (OpenSSH 9.8+ penalises repeated failures from one source).
+///
+/// Questions the server asks while signing in (keyboard-interactive: PAM's
+/// "Password:", a one-time code after a key) go to the same prompt card, as
+/// `.questions` requests, through `SignInQuestions`; the host's password answers a
+/// lone "Password:" by itself once. Every kind of connection gets this (terminal,
+/// mosh bootstrap, Files), since it rides on the connect call's task.
 @MainActor
 final class HostConnector {
     typealias AskHostKey = @MainActor @Sendable (HostKeyRequest) async -> Bool
@@ -126,7 +132,9 @@ final class HostConnector {
 
     /// The sign-in loop every kind of connection to `host` shares (the terminal, the
     /// file browser): resolve the credential, call `open` with it and the host key
-    /// check, and ask again after a rejected password or passphrase.
+    /// check (and a responder for the server's questions, as
+    /// `KeyboardInteractive.responder`), and ask again after a rejected password or
+    /// passphrase.
     func signIn<Connection>(
         _ host: HostProfile,
         open: (_ credential: Credential, _ knownHostKey: HostKey?, _ validateHostKey: @escaping HostKeyValidator) async throws -> Connection
@@ -134,13 +142,19 @@ final class HostConnector {
         var failure: String?
         while true {
             let attempt = try await resolve(host, failure: failure)
+            let questions = SignInQuestions(
+                password: host.auth == .password ? attempt.secret?.value : nil,
+                account: HostKeyTrust.endpoint(hostname: host.hostname, port: host.port, username: host.username),
+                isPasswordHost: host.auth == .password, canSave: canSaveSecrets, ask: askSecret)
+            let responder: KeyboardInteractiveResponder = { challenge in try await questions.respond(challenge) }
             onStep?(.connecting)
             do {
-                let connection = try await open(
-                    attempt.credential,
-                    knownHosts.key(hostname: host.hostname, port: host.port),
-                    hostKeyValidator(for: host))
-                await keep(attempt, host: host)
+                let known = knownHosts.key(hostname: host.hostname, port: host.port)
+                let validator = hostKeyValidator(for: host)
+                let connection = try await KeyboardInteractive.$responder.withValue(responder) {
+                    try await open(attempt.credential, known, validator)
+                }
+                await keep(attempt, host: host, questions: questions)
                 return connection
             } catch TransportError.authFailed(let reason)
                         where attempt.secret != nil && AuthFailure.isWrongSecret(reason, kind: attempt.secret!.kind) {
@@ -212,8 +226,19 @@ final class HostConnector {
     }
 
     /// After a successful login: remember a typed secret for this session, and save
-    /// it to the Keychain if the user asked to.
-    private func keep(_ attempt: Attempt, host: HostProfile) async {
+    /// it to the Keychain if the user asked to. A password typed into the server's own
+    /// "Password:" prompt counts as the host's password; one the server turned down
+    /// there is neither kept nor saved.
+    private func keep(_ attempt: Attempt, host: HostProfile, questions: SignInQuestions) async {
+        if let typed = questions.typedPassword {
+            typedSecret = typed.secret
+            guard typed.save, canSaveSecrets else { return }
+            do { try await credentials.setPassword(typed.secret, hostID: host.id) } catch {
+                NSLog("Clack: could not save the secret to the Keychain: %@", "\(error)")
+            }
+            return
+        }
+        if questions.passwordRejected { return }
         guard let secret = attempt.secret, let answer = secret.answer else { return }
         typedSecret = answer.secret
         guard answer.save, canSaveSecrets else { return }

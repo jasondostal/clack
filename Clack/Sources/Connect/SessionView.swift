@@ -165,6 +165,11 @@ final class SessionController: ObservableObject {
             return (nil, factory)
         }
 
+        if auth == "questions" || auth == "questions-rejected" {
+            return demoQuestions(rejected: auth == "questions-rejected", hostKeyPrompter: hostKeyPrompter,
+                                 credentialPrompter: credentialPrompter, progress: progress, makeDemo: makeDemo)
+        }
+
         // A password host whose "server" accepts only "demo". With -demoAuth rejected
         // the first answer is a wrong password typed for you, so the retry prompt shows.
         let demoConnect: CarrierConnect = { _, credential, size, _, _ in
@@ -189,6 +194,37 @@ final class SessionController: ObservableObject {
             })
         connector.onStep = { progress.reached($0) }
         let host = HostProfile(name: "demo", hostname: "demo.example.net", username: "demo", auth: .password)
+        return (connector, { size in try await connector.connect(host, size: size) })
+    }
+
+    /// -demoAuth questions|questions-rejected: a "server" that asks its own questions
+    /// (keyboard-interactive: a password and a one-time code, with an instruction),
+    /// through the real responder and prompt card. Its saved password doesn't answer a
+    /// round of two questions; "rejected" shows the card as after a turned-down try.
+    private static func demoQuestions(rejected: Bool, hostKeyPrompter: HostKeyPrompter,
+                                      credentialPrompter: CredentialPrompter, progress: ConnectProgress,
+                                      makeDemo: @escaping @Sendable (TerminalSize) -> DemoTransport)
+        -> (HostConnector?, TransportFactory) {
+        let demoConnect: CarrierConnect = { _, _, size, _, _ in
+            guard let responder = KeyboardInteractive.responder else {
+                throw TransportError.authFailed("The demo server asks questions and nothing can answer them.")
+            }
+            let challenge = KeyboardInteractiveChallenge(
+                name: "", instruction: "A code was sent to the phone ending in 42.",
+                prompts: [.init(text: "Password: ", echo: false), .init(text: "Verification code: ", echo: true)],
+                attempt: rejected ? 2 : 1, round: 1)
+            _ = try await responder(challenge)
+            return makeDemo(size)
+        }
+        let host = HostProfile(name: "demo", hostname: "demo.example.net", username: "demo", auth: .password)
+        let connector = HostConnector(
+            credentials: InMemoryCredentials(passwords: [host.id: "demo"]),
+            knownHosts: KnownHostsStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("clack-demo")),
+            carriers: CarrierConnectors(ssh: demoConnect, mosh: demoConnect),
+            canSaveSecrets: true,
+            askHostKey: { await hostKeyPrompter.ask($0) },
+            askSecret: { await credentialPrompter.ask($0) })
+        connector.onStep = { progress.reached($0) }
         return (connector, { size in try await connector.connect(host, size: size) })
     }
 

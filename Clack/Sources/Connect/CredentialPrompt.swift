@@ -1,10 +1,13 @@
 import SwiftUI
 
-/// One "type your password / passphrase" question.
+/// One "type your password / passphrase" question, or the server's own questions.
 struct CredentialRequest: Identifiable, Equatable {
     enum Kind: Equatable {
         case password
         case passphrase(keyName: String)
+        /// Keyboard-interactive (or a password the server wants after the key): answer
+        /// each prompt; `CredentialAnswer.responses` holds the answers.
+        case questions(ServerQuestions)
     }
 
     let id = UUID()
@@ -21,6 +24,8 @@ struct CredentialAnswer: Equatable {
     var secret: String
     /// Save to the Keychain once the login has worked.
     var save: Bool
+    /// The answers to `.questions`, one per prompt (empty for a password / passphrase).
+    var responses: [String] = []
 }
 
 /// Presents credential questions to the UI and waits for the answer (nil = cancel).
@@ -31,9 +36,25 @@ final class CredentialPrompter: ObservableObject {
 
     func ask(_ request: CredentialRequest) async -> CredentialAnswer? {
         answer(nil)
-        return await withCheckedContinuation { continuation in
-            pending = continuation
-            self.request = request
+        guard case .questions = request.kind else {
+            return await withCheckedContinuation { continuation in
+                pending = continuation
+                self.request = request
+            }
+        }
+        // The server's questions come while the connection waits; if it goes away
+        // (the sign-in task is cancelled), the card goes too.
+        let id = request.id
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                pending = continuation
+                self.request = request
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self, self.request?.id == id else { return }
+                self.answer(nil)
+            }
         }
     }
 
@@ -69,12 +90,20 @@ struct CredentialPromptView: View {
 
     private var detail: String {
         switch request.kind {
-        case .password: return "for \(request.account)"
+        case .password, .questions: return "for \(request.account)"
         case .passphrase(let keyName): return "to unlock \u{201C}\(keyName)\u{201D} for \(request.account)"
         }
     }
 
     var body: some View {
+        if case .questions(let questions) = request.kind {
+            ServerQuestionsPromptView(request: request, questions: questions, answer: answer)
+        } else {
+            secretCard
+        }
+    }
+
+    private var secretCard: some View {
         OverlayCard {
             VStack(alignment: .leading, spacing: Space.l) {
                 HStack(alignment: .top, spacing: Space.m) {

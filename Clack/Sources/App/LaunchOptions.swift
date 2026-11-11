@@ -10,6 +10,11 @@ import Foundation
 ///     -demoAuth password|rejected demo session first asks for a password (it
 ///                                 accepts "demo"); "rejected" submits a wrong one
 ///                                 for you so the retry prompt shows
+///     -demoAuth questions|questions-rejected
+///                                 demo session's "server" asks its own questions
+///                                 (keyboard-interactive: password and a code, with
+///                                 an instruction) in the prompt card; "rejected"
+///                                 shows it as after a turned-down try
 ///     -demoStall YES              demo link reports "stalled" about 1 s in and
 ///                                 "live" again at 25 s (the link-health banner)
 ///     -demoEchoDelay <seconds>    demo echoes typing this late and predicts it
@@ -64,9 +69,10 @@ import Foundation
 ///     -debugReorder YES           hosts list in reorder mode (drag handles)
 ///     -debugSampleKeys YES        add example keys (placeholder text, not real keys)
 ///                                 unless they're there; build box and pi use one
-///     -debugKeyImport YES|bad|filled
+///     -debugKeyImport YES|bad|filled|rsa
 ///                                 open the key import panel (from Keys): empty,
-///                                 with text that isn't a key, or with a sample key
+///                                 with text that isn't a key, with a sample key,
+///                                 or with a sample PEM (RSA) key
 ///     -debugKeyDelete <name>      Keys: ask to delete that key (the warning)
 ///     -debugKeyGenerate ed25519|enclave|enclave-form|form
 ///                                 open the new key panel (from Keys); ed25519 and
