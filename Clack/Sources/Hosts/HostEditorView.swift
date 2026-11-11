@@ -28,6 +28,7 @@ struct HostEditorView: View {
     @State private var carrier: Carrier = .ssh
     @State private var jumpHostID: UUID?
     @State private var forwards: [PortForward] = []
+    @State private var group: String?
     @State private var editingForward: ForwardEdit?
     @State private var showingLiveForwards = false
     @ObservedObject private var forwardsRegistry = ForwardsRegistry.shared
@@ -65,12 +66,13 @@ struct HostEditorView: View {
         var carrier: Carrier
         var jumpHostID: UUID?
         var forwards: [PortForward]
+        var group: String?
     }
 
     private var snapshot: Snapshot {
         Snapshot(name: name, hostname: hostname, port: port, username: username, password: password,
                  command: startupCommand, usesKey: usesKey, keyID: keyID, carrier: carrier,
-                 jumpHostID: jumpHostID, forwards: forwards)
+                 jumpHostID: jumpHostID, forwards: forwards, group: group)
     }
 
     /// A forward being added (nil rule) or edited, for the rule editor sheet.
@@ -122,6 +124,7 @@ struct HostEditorView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.xxl) {
                         addressSection
+                        HostGroupPicker(group: $group, groups: hosts.groupNames).id(EditorSection.group)
                         carrierSection
                         routeSection.id(EditorSection.route)
                         authSection
@@ -239,7 +242,7 @@ struct HostEditorView: View {
     }
 
     enum EditorSection: String, Hashable {
-        case route, forwards
+        case route, forwards, group
     }
 
     private var jumpChoices: [HostProfile] {
@@ -506,6 +509,7 @@ struct HostEditorView: View {
             carrier = source.carrier
             jumpHostID = source.jumpHostID
             forwards = source.forwards
+            group = source.group
             switch source.auth {
             case .password: usesKey = false
             case .key(let id): usesKey = true; keyID = id
@@ -553,6 +557,7 @@ struct HostEditorView: View {
         // A jump host that went missing is kept (connecting says so) until changed here.
         host.jumpHostID = jumpHostID == host.id ? nil : jumpHostID
         host.forwards = forwards
+        host.group = group
         do {
             if usesKey {
                 try await CredentialStore.shared.deletePassword(hostID: host.id)

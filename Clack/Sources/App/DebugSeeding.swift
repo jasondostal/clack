@@ -55,6 +55,7 @@ enum DebugSeeding {
             await seedHost(String(spec), into: hosts)
         }
         ForwardingSeeding.apply(to: hosts)
+        HostsSeeding.apply(to: hosts, activity: activity)
     }
 
     /// Example keys for the keys screens: placeholder text in the OpenSSH armour, never

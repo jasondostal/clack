@@ -119,6 +119,12 @@ final class SyncClock: @unchecked Sendable {
 /// - Order: hosts carry a `rank` (the list is sorted by rank, then id) stamped
 ///   separately (`rankModified`), so moving a host on one device and editing it on
 ///   another both survive. A reorder never brings back a deleted host.
+///
+/// Fields added to a host later (jump host, forwards, group) are optional, left out of
+/// the JSON when unset (so a host without them encodes byte for byte as before), and
+/// don't raise `v`: an older build still reads and merges the host, just without the
+/// new field, and if it edits that host its record (without the field) is the later
+/// edit and wins. Raising `v` instead would make older builds leave the whole host alone.
 struct HostRecord: Codable, Equatable, VersionedRecord {
     var v: Int = SyncRules.recordVersion
     var host: HostProfile?
