@@ -449,13 +449,16 @@ final class ResumeCoordinatorTests: XCTestCase {
         XCTAssertEqual(coordinator.parked.map(\.id), [older.id], "on screen now")
         XCTAssertEqual(storage.files[newer.id]?.autoResume, true)
         session.attach(sink)
-        XCTAssertTrue(sink.fed.first?.contains("left here") == true, "the screen it was left at")
+        XCTAssertTrue(sink.fed.isEmpty, "not into the view's initial 1x1 grid: it would be clipped for good")
         try await Task.sleep(nanoseconds: 30_000_000)
         XCTAssertTrue(engine.calls.isEmpty, "waits for the terminal's size")
         XCTAssertEqual(storage.files[newer.id]?.autoResume, false, "tried once")
         session.terminalResized(TerminalSize(cols: 40, rows: 20))
+        XCTAssertTrue(sink.fed.first?.contains("left here") == true, "the screen it was left at, once sized")
         await coordinator.settle()
         XCTAssertEqual(engine.calls.first?.size, TerminalSize(cols: 40, rows: 20))
+        try await waitUntil("restore fed") { sink.fed.count == 2 }
+        XCTAssertEqual(sink.fed.last, "restored", "the restore output after the preview")
         XCTAssertEqual(session.state, .running)
         XCTAssertNil(storage.files[newer.id])
 

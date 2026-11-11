@@ -91,8 +91,9 @@ final class TerminalSession: ObservableObject {
     private var attempt = 0
     /// Which predicted echo to draw, against what has been fed and drawn.
     private var predictionGate = PredictionGate()
-    /// Fed into the sink once it attaches (a preview shown before the view exists).
-    private var heldFeed: [Data] = []
+    /// A preview to draw once the terminal has its real size: SwiftTerm's view starts as
+    /// a 1x1 grid, and a screen fed into that is clipped to one cell for good.
+    private var pendingPreview: ScreenPreview?
     /// Waiting for the first size (a resume prepared before the terminal laid out).
     private var sizeWaiters: [CheckedContinuation<TerminalSize?, Never>] = []
     /// True while `suspend()` waits for the transport: its event stream ends with the
@@ -145,9 +146,13 @@ final class TerminalSession: ObservableObject {
 
     func attach(_ sink: TerminalOutputSink) {
         self.sink = sink
-        let held = heldFeed
-        heldFeed = []
-        held.forEach(sink.feed)
+        drawPendingPreview()
+    }
+
+    private func drawPendingPreview() {
+        guard let preview = pendingPreview, let sink, let size else { return }
+        pendingPreview = nil
+        sink.feed(preview.bytes(fittingRows: size.rows))
     }
 
     /// The terminal view's size in cells. The first report starts the session.
@@ -155,6 +160,7 @@ final class TerminalSession: ObservableObject {
         guard newSize.cols > 1, newSize.rows > 1 else { return }
         guard newSize != size else { return }
         size = newSize
+        drawPendingPreview()
         let waiters = sizeWaiters
         sizeWaiters = []
         waiters.forEach { $0.resume(returning: newSize) }
@@ -275,6 +281,7 @@ final class TerminalSession: ObservableObject {
         sizeWaiters = []
         waiters.forEach { $0.resume(returning: nil) }
         inputWhileResuming = Data()
+        pendingPreview = nil
         connectTask?.cancel()
         connectTask = nil
         writer?.finish()
@@ -350,10 +357,8 @@ final class TerminalSession: ObservableObject {
         lastRunDuration = nil
         if let suspendedAt { suspendedSince = suspendedAt }
         state = .resuming
-        if let preview {
-            let bytes = preview.bytes(fittingRows: size?.rows)
-            if let sink { sink.feed(bytes) } else { heldFeed.append(bytes) }
-        }
+        pendingPreview = preview
+        drawPendingPreview()
     }
 
     /// How `resume(using:)` ended, when it did not throw.
