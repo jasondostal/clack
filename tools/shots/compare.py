@@ -3,10 +3,13 @@
 
     tools/shots/compare.py tools/shots/out
 
-Writes compare-hosts-terminal.png (hosts, empty state, terminal, connecting) and
+Writes compare-hosts-terminal.png (hosts, empty state, terminal, connecting),
 compare-editor-keys.png (editor states, plus the key row cropped at full size in
-every state), palette A on the left of each pair, B on the right. Needs Pillow
-(and numpy, to find the key row).
+every state), palette A on the left of each pair, B on the right, and
+compare-phase2.png (the panels restyled in phase 2, the terminal colour schemes,
+the prediction indicator's three states, the key row before and after, and the app
+icon candidates at small and large size). Needs Pillow (and numpy, to find the key
+row).
 """
 import pathlib
 import sys
@@ -106,3 +109,116 @@ for p in "ab":
 sheet("Clack palettes: host editor and key row   (left of each pair A graphite, right B slate)",
       pairs("editor-error") + pairs("editor-mosh") + pairs("ended"),
       1300, OUT / "compare-editor-keys.png", extra=stack(keys))
+
+
+# ---------------------------------------------------------------- phase 2 sheet
+
+ICONS = ROOT / "Clack/Resources/Assets.xcassets"
+
+
+def label(im, text, size=30, pad=56):
+    width = max(im.width, round(ImageDraw.Draw(im).textlength(text, font=font(size))) + 8)
+    out = Image.new("RGB", (width, im.height + pad), BG)
+    ImageDraw.Draw(out).text((0, 8), text, font=font(size), fill=DIM)
+    out.paste(im, (0, pad))
+    return out
+
+
+def row(images, gap=28):
+    width = sum(i.width for i in images) + gap * (len(images) - 1)
+    height = max(i.height for i in images)
+    out = Image.new("RGB", (width, height), BG)
+    x = 0
+    for im in images:
+        out.paste(im, (x, 0))
+        x += im.width + gap
+    return out
+
+
+def column(images, gap=48):
+    width = max(i.width for i in images)
+    height = sum(i.height for i in images) + gap * (len(images) - 1)
+    out = Image.new("RGB", (width, height), BG)
+    y = 0
+    for im in images:
+        out.paste(im, (0, y))
+        y += im.height + gap
+    return out
+
+
+def heading(text, width):
+    out = Image.new("RGB", (width, 90), BG)
+    ImageDraw.Draw(out).text((0, 24), text, font=font(40), fill=INK)
+    return out
+
+
+def bar_right(im):
+    """The session bar's right end (paste, keyboard, prediction bolt), 3x."""
+    w, h = im.size
+    crop = im.crop((w - 420, 30, w - 20, 150))
+    return crop.resize((crop.width * 2, crop.height * 2), Image.LANCZOS)
+
+
+def colour_lines(im):
+    """The test screen's colour swatches and coloured words, full size."""
+    return im.crop((0, 180, im.width, 1300))
+
+
+def icon(name, px, show):
+    im = Image.open(ICONS / f"{name}.appiconset/icon-{px}.png").convert("RGB")
+    return im.resize((show, show), Image.NEAREST if show > px else Image.LANCZOS)
+
+
+H = 1100
+panels = ["hostkey-new", "hostkey-changed", "hostkey-changed-confirm", "password-retry", "password-prompt",
+          "quick-connect", "quick-connect-bad", "known-hosts", "known-hosts-forget", "keys", "keys-delete",
+          "key-import-bad", "key-import-filled", "save-offer", "hosts-reorder", "hosts-delete",
+          "settings-switched", "hostkey-changed-xl"]
+tiles = [label(scaled(shot(f"{p}-{name}"), H), f"{p.upper()}  {name}") for name in panels for p in "ab"]
+panel_rows = [row(tiles[i:i + 8]) for i in range(0, len(tiles), 8)]
+
+schemes = row([label(scaled(shot(f"{p}-terminal-keyboard-down"), H), f"{p.upper()}  terminal, keyboard down")
+               for p in "ab"]
+              + [label(colour_lines(shot(f"{p}-terminal-keyboard-down")).resize((660, 560)), f"{p.upper()}  colours, 1:2")
+                 for p in "ab"]
+              + [label(scaled(shot(f"{p}-selection"), H), f"{p.upper()}  selection") for p in "ab"])
+
+states = []
+for p in "ab":
+    for state, name in [("off", "predict-off"), ("armed", "predict-armed"), ("covering", "predict-portrait")]:
+        states.append(label(bar_right(shot(f"{p}-{name}")), f"{p.upper()}  {state}"))
+indicator = row(states)
+
+keyrows = stack([("A  default: 44 pt keys, keyboard key in the bar", key_row(shot("a-terminal"), "a")),
+                 ("A  phase 1: 40 pt keys, hide key in the row", key_row(shot("a-keys-classic"), "a")),
+                 ("B  default", key_row(shot("b-terminal"), "b"))], label_width=900)
+
+terminal_states = row([label(scaled(shot(f"a-{name}"), H), f"A  {name}") for name in
+                       ["terminal", "pinch", "paste-confirm", "link-confirm"]]
+                      + [label(scaled(shot(f"b-{name}"), H), f"B  {name}") for name in
+                         ["terminal-landscape", "predict-pinched"]])
+
+icons = row([label(icon("AppIcon", 1024, 520), "chosen: AppIcon (prompt), 1024 px"),
+             label(icon("AppIcon", 120, 120), "60 pt @2x"),
+             label(icon("AppIcon", 120, 60), "60 px"),
+             label(icon("AppIcon-Esc", 1024, 520), "alternate: AppIcon-Esc, 1024 px"),
+             label(icon("AppIcon-Esc", 120, 120), "60 pt @2x"),
+             label(icon("AppIcon-Esc", 120, 60), "60 px")], gap=60)
+
+parts = [("Restyled panels (A graphite, B slate)", column(panel_rows)),
+         ("Terminal colour schemes", schemes),
+         ("Prediction indicator: off / armed / covering (session bar, right end, 2x)", indicator),
+         ("Key row", keyrows),
+         ("Terminal: pinch readout, paste and link confirmations, landscape, predictions after a pinch", terminal_states),
+         ("App icon candidates", icons)]
+width = max(img.width for _, img in parts) + 80
+blocks = []
+for title, img in parts:
+    blocks.append(heading(title, width))
+    blocks.append(img)
+sheet_img = column(blocks, gap=28)
+out = Image.new("RGB", (sheet_img.width + 80, sheet_img.height + 160), BG)
+ImageDraw.Draw(out).text((40, 34), "Clack design phase 2", font=font(52), fill=INK)
+out.paste(sheet_img, (40, 120))
+out.save(OUT / "compare-phase2.png")
+print(OUT / "compare-phase2.png")

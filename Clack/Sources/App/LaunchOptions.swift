@@ -76,6 +76,8 @@ import Foundation
 ///     -debugKeyRow classic        the phase-1 key row (hide key in the row, 40 pt keys)
 ///     -debugHostKeyConfirm YES    changed host key card: already at the second step
 ///     -debugHideKeyboard YES      session: hide the keyboard ~2.5 s in
+///     -debugSelectAll YES         session: select all ~2.5 s in (selection colours)
+///     -debugDeleteHost <name>     hosts list: ask to delete that host
 enum LaunchOptions {
     private static var defaults: UserDefaults { .standard }
 
@@ -134,6 +136,8 @@ enum LaunchOptions {
     static var keyRow: String? { defaults.string(forKey: "debugKeyRow") }
     static var hostKeyConfirm: Bool { defaults.bool(forKey: "debugHostKeyConfirm") }
     static var hideKeyboard: Bool { defaults.bool(forKey: "debugHideKeyboard") }
+    static var selectAll: Bool { defaults.bool(forKey: "debugSelectAll") }
+    static var deleteHost: String? { defaults.string(forKey: "debugDeleteHost") }
     static var typeInterval: Double? {
         let ms = defaults.double(forKey: "debugTypeInterval")
         return ms > 0 ? ms / 1000 : nil

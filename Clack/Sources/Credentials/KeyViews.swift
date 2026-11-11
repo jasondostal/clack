@@ -77,7 +77,7 @@ struct KeyListView: View {
         let users = hostsUsing(key)
         return HStack(alignment: .center, spacing: Space.m) {
             Image(systemName: "key.horizontal.fill")
-                .font(.body)
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(p.accent.color)
                 .frame(width: 32, height: 32)
                 .background(RoundedRectangle(cornerRadius: Radius.badge + 2, style: .continuous).fill(p.raised.color))

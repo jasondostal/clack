@@ -42,6 +42,13 @@ final class TerminalSession: ObservableObject {
     @Published private(set) var offersPredictions = false
     /// How predictions show; applied live to a transport that offers them.
     @Published private(set) var predictionMode: PredictionMode
+    /// What the session bar's bolt shows: off, armed, or covering (predicted typing on
+    /// screen now or within the last second). Changes only on transitions.
+    @Published private(set) var predictionActivity: PredictionIndicator.State = .armed
+    private var predictionIndicator = PredictionIndicator()
+    private var indicatorTimer: Task<Void, Never>?
+    /// The clock the indicator runs on (tests replace it).
+    var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     /// True once the session has been running at least once (for "save this host?").
     private(set) var hasRun = false
     /// How long the last run lasted, once it has ended (the ended card).
@@ -89,6 +96,7 @@ final class TerminalSession: ObservableObject {
         self.initialInput = initialInput
         self.initialInputInterval = initialInputInterval
         self.predictionMode = predictionMode
+        self.predictionActivity = predictionMode == .never ? .off : .armed
         self.factory = factory
         self.notifications = notifications
         foregroundObserver = notifications.addObserver(
@@ -139,9 +147,33 @@ final class TerminalSession: ObservableObject {
         return predictionGate.visible(scrolledBack: scrolledBack, cols: cols, rows: rows)
     }
 
+    /// The prediction overlay appeared on screen or went away (transitions only).
+    func predictionOverlay(visible: Bool) {
+        let now = clock()
+        if visible { predictionIndicator.overlayShown(at: now) } else { predictionIndicator.overlayHidden(at: now) }
+        updatePredictionActivity()
+    }
+
+    private func updatePredictionActivity() {
+        let now = clock()
+        let state = predictionIndicator.state(mode: predictionMode, at: now)
+        if state != predictionActivity { predictionActivity = state }
+        indicatorTimer?.cancel()
+        indicatorTimer = nil
+        if let next = predictionIndicator.nextChange(after: now) {
+            let wait = max(0, next - now)
+            indicatorTimer = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000) + 1_000_000)
+                guard !Task.isCancelled else { return }
+                self?.updatePredictionActivity()
+            }
+        }
+    }
+
     func setPredictionMode(_ mode: PredictionMode) {
         guard mode != predictionMode else { return }
         predictionMode = mode
+        updatePredictionActivity()
         sink?.predictionsChanged()
         if let predictive = transport as? PredictiveTransport {
             Task { await predictive.setPredictionMode(mode) }
@@ -235,6 +267,8 @@ final class TerminalSession: ObservableObject {
     private func endPredictions() {
         predictionGate.reset()
         offersPredictions = false
+        predictionIndicator.reset()
+        updatePredictionActivity()
         sink?.predictionsChanged()
     }
 

@@ -114,7 +114,8 @@ struct PanelHeader<Trailing: View>: View {
                 .font(.headline)
                 .foregroundStyle(p.text.color)
                 .lineLimit(1)
-                .padding(.horizontal, 96)
+                .minimumScaleFactor(0.75)
+                .padding(.horizontal, 108)
                 .accessibilityAddTraits(.isHeader)
             HStack {
                 CloseButton(label: closeLabel, action: close)
@@ -125,8 +126,9 @@ struct PanelHeader<Trailing: View>: View {
         .padding(.horizontal, Space.s)
         .padding(.top, Space.s)
         .padding(.bottom, Space.xs)
-        // Like the system navigation bar, the header stops growing before it would clip.
-        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        // Like the system navigation bar, the header stops growing before it would
+        // clip (its one action, e.g. Connect, has to fit beside the title).
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
 }
 

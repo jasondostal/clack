@@ -14,6 +14,17 @@ final class SessionTerminalView: TerminalView {
         }
     }
     var onControlLatchChange: ((ControlLatch.State) -> Void)?
+    /// Multi-line text from the terminal's own Paste (edit menu, hardware cmd-V):
+    /// handed over to be confirmed instead of being sent at once.
+    var onMultilinePaste: ((String) -> Void)?
+
+    override func paste(_ sender: Any?) {
+        if let onMultilinePaste, let text = UIPasteboard.general.string, PasteGuard.needsConfirmation(text) {
+            onMultilinePaste(text)
+            return
+        }
+        super.paste(sender)
+    }
 
     /// Soft keyboard and hardware-keyboard text both arrive here.
     override func insertText(_ text: String) {

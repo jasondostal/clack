@@ -369,7 +369,9 @@ final class DemoTransport: PredictiveTransport, @unchecked Sendable {
 
         line("\u{1b}[1mbold\u{1b}[0m \u{1b}[2mdim\u{1b}[0m \u{1b}[3mitalic\u{1b}[0m \u{1b}[4munderline\u{1b}[0m \u{1b}[9mstrike\u{1b}[0m \u{1b}[7minverse\u{1b}[0m")
         line(color("red", 31) + " " + color("green", 32) + " " + color("yellow", 33) + " "
-             + color("blue", 34) + " " + color("magenta", 35) + " " + color("cyan", 36))
+             + color("blue", 34) + " " + color("magenta", 35) + " " + color("cyan", 36) + " " + color("white", 37))
+        line(color("red", 91) + " " + color("green", 92) + " " + color("yellow", 93) + " "
+             + color("blue", 94) + " " + color("magenta", 95) + " " + color("cyan", 96) + " " + color("grey", 90))
         line("┌─────┬─────┐  ░▒▓█  λ → ✓")
         line("│ box │ ok  │  日本語  café")
         line("└─────┴─────┘  ⠿ ⣿  ❯ ➜")

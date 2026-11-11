@@ -40,7 +40,10 @@ final class KeycapView: UIControl {
     }
 
     private let palette = Palette.current
-    private let lip = CALayer()
+    /// The cap's side wall: a short vertical gradient, with a dark contact line under it
+    /// so it separates from the plate as well as from the face.
+    private let lip = CAGradientLayer()
+    private let contact = CALayer()
     private let cap = UIView()
     private let face = CAGradientLayer()
     private let pip = CALayer()
@@ -57,7 +60,9 @@ final class KeycapView: UIControl {
         self.legendText = title
         super.init(frame: .zero)
         isExclusiveTouch = false
+        layer.addSublayer(contact)
         layer.addSublayer(lip)
+        contact.cornerRadius = Radius.key
         cap.isUserInteractionEnabled = false
         cap.layer.addSublayer(face)
         cap.layer.addSublayer(pip)
@@ -67,7 +72,7 @@ final class KeycapView: UIControl {
         lip.cornerRadius = Radius.key
         pip.cornerRadius = 1.5
         pip.isHidden = true
-        for layer in [lip, face, pip] {
+        for layer in [lip, contact, face, pip] {
             layer.actions = ["position": NSNull(), "bounds": NSNull(), "colors": NSNull(),
                              "backgroundColor": NSNull(), "hidden": NSNull(), "frame": NSNull()]
         }
@@ -117,6 +122,7 @@ final class KeycapView: UIControl {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         lip.frame = faceRect.offsetBy(dx: 0, dy: travel)
+        contact.frame = lip.frame.offsetBy(dx: 0, dy: 1)
         let transform = cap.transform
         cap.transform = .identity
         cap.frame = faceRect
@@ -175,10 +181,12 @@ final class KeycapView: UIControl {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        face.colors = colors
-        face.locations = [0, 0.06, 1]
-        lip.backgroundColor = lipColor.cgColor
+        face.colors = colors + [down ? colors[2] : base.mixed(with: .black, 0.12).cgColor]
+        face.locations = [0, 0.06, 0.9, 1]
+        lip.colors = [Self.mix(lipColor, .white, 0.05).cgColor, Self.mix(lipColor, .black, 0.22).cgColor]
         lip.isHidden = down && !reduceMotion
+        contact.backgroundColor = UIColor.black.withAlphaComponent(0.55).cgColor
+        contact.isHidden = lip.isHidden
         pip.isHidden = latch == .notLatching
         pip.backgroundColor = latched ? palette.onAccent.cgColor : base.mixed(with: .black, 0.35).cgColor
         CATransaction.commit()
@@ -208,6 +216,14 @@ final class KeycapView: UIControl {
         } else {
             accessibilityTraits.remove(.selected)
         }
+    }
+
+    private static func mix(_ a: UIColor, _ b: UIColor, _ t: CGFloat) -> UIColor {
+        var ar: CGFloat = 0, ag: CGFloat = 0, ab: CGFloat = 0, aa: CGFloat = 0
+        var br: CGFloat = 0, bg: CGFloat = 0, bb: CGFloat = 0, ba: CGFloat = 0
+        a.getRed(&ar, green: &ag, blue: &ab, alpha: &aa)
+        b.getRed(&br, green: &bg, blue: &bb, alpha: &ba)
+        return UIColor(red: ar + (br - ar) * t, green: ag + (bg - ag) * t, blue: ab + (bb - ab) * t, alpha: 1)
     }
 
     /// The legend text, for debug lookups.

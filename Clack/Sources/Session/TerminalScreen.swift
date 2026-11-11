@@ -16,6 +16,14 @@ struct TerminalScreen: View {
     var onClose: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.palette) private var p
+    @StateObject private var controls = TerminalControls()
+    /// Paste or link waiting for an answer.
+    @State private var confirmation: ConfirmationRequest?
+
+    /// The key row's layout: the hide-keyboard key in the session bar (44 pt keys in
+    /// portrait on a 440 pt phone), or in the row (40 pt keys). See KeyRowVariant.
+    private var hideKeyInRow: Bool { KeyRowVariant.current == .hideKeyInRow }
 
     private var wantsKeyboard: Bool {
         guard inputEnabled else { return false }
@@ -44,17 +52,86 @@ struct TerminalScreen: View {
                 } else {
                     bar
                 }
-                TerminalViewRepresentable(session: session, wantsKeyboard: wantsKeyboard)
+                TerminalViewRepresentable(session: session, controls: controls, wantsKeyboard: wantsKeyboard,
+                                          hideKeyInRow: hideKeyInRow)
                     .padding(.horizontal, 3)
                     .overlay(alignment: .top) { linkBanner }
+                    .overlay(alignment: .top) { sizeReadout }
                     .overlay { overlay }
             }
             .ignoresSafeArea(.container, edges: inEars ? .top : [])
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(p.terminal.background.color.ignoresSafeArea())
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         .animation(Motion.animation(reduceMotion: reduceMotion), value: session.state)
+        .confirmationPanel($confirmation)
+        .onReceive(controls.$pendingPaste) { text in
+            guard let text else { return }
+            confirmation = pasteConfirmation(text)
+        }
+        .onReceive(controls.$pendingLink) { url in
+            guard let url else { return }
+            confirmation = linkConfirmation(url)
+        }
+        .onChange(of: confirmation?.id) { _, id in
+            if id == nil {
+                controls.pendingPaste = nil
+                controls.pendingLink = nil
+            }
+        }
+    }
+
+    // MARK: Paste and links
+
+    private func pasteConfirmation(_ text: String) -> ConfirmationRequest {
+        let bracketed = controls.bracketedPaste
+        return ConfirmationRequest(
+            title: "Paste \(PasteGuard.lines(text).count) lines?",
+            message: bracketed
+                ? "The program asked for bracketed paste, so a shell holds it as one edit until you press return."
+                : "Each line can run as a command the moment it arrives. Check it first.",
+            detailCaption: PasteGuard.summary(text),
+            detail: PasteGuard.preview(text),
+            detailLineLimit: 1,
+            confirmTitle: "Paste", confirmSymbol: "doc.on.clipboard",
+            confirm: { [controls] in controls.sendPaste(text) })
+    }
+
+    private func linkConfirmation(_ url: URL) -> ConfirmationRequest {
+        let isMail = url.scheme?.lowercased() == "mailto"
+        return ConfirmationRequest(
+            title: isMail ? "Write an email?" : "Open this link?",
+            message: isMail ? "Opens your mail app." : "Opens in your browser. Check the address: anything printed in a terminal can be a link.",
+            detailCaption: isMail ? "Address" : (url.host ?? "Link"),
+            detail: [url.absoluteString],
+            confirmTitle: isMail ? "Write" : "Open", confirmSymbol: isMail ? "envelope" : "safari",
+            confirm: { UIApplication.shared.open(url) })
+    }
+
+    /// "15 pt · 80 × 24" while pinching, then gone.
+    @ViewBuilder private var sizeReadout: some View {
+        if let readout = controls.readout {
+            HStack(spacing: Space.s) {
+                Image(systemName: "textformat.size")
+                    .foregroundStyle(p.accent.color)
+                Text("\(Int(readout.size)) pt")
+                    .foregroundStyle(p.text.color)
+                Text("\(readout.cols) × \(readout.rows)")
+                    .foregroundStyle(p.textSecondary.color)
+            }
+            .font(Typeface.mono(14, .semibold, relativeTo: .subheadline))
+            .monospacedDigit()
+            .padding(.horizontal, Space.l)
+            .padding(.vertical, Space.s)
+            .background(Capsule().fill(p.surface.color))
+            .overlay(Capsule().strokeBorder(p.stroke.color, lineWidth: 1))
+            .padding(.top, Space.xl)
+            .allowsHitTesting(false)
+            .transition(.opacity)
+            .accessibilityHidden(true)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        }
     }
 
     // MARK: Bar
@@ -66,9 +143,9 @@ struct TerminalScreen: View {
         } label: {
             Image(systemName: "xmark")
                 .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(Palette.current.textSecondary.color)
+                .foregroundStyle(p.textSecondary.color)
                 .frame(width: 26, height: 26)
-                .background(Circle().fill(Palette.current.surface.color))
+                .background(Circle().fill(p.surface.color))
                 .frame(width: 40, height: 40)
                 .contentShape(Rectangle())
         }
@@ -82,9 +159,35 @@ struct TerminalScreen: View {
     private var titleText: some View {
         Text(session.title)
             .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(Palette.current.text.color)
+            .foregroundStyle(p.text.color)
             .lineLimit(1)
             .truncationMode(.middle)
+            .layoutPriority(-1)
+    }
+
+    /// Paste from the clipboard (the system paste control: no "allow paste?" prompt).
+    /// Several lines ask first.
+    @ViewBuilder private var pasteButton: some View {
+        if session.state == .running {
+            PasteKey(controls: controls, palette: p)
+                .frame(width: 32, height: 32)
+                .accessibilityLabel("Paste")
+            .frame(width: 40, height: 40)
+        }
+    }
+
+    /// Shows or hides the keyboard (when the key row has no hide key).
+    @ViewBuilder private var keyboardButton: some View {
+        if !hideKeyInRow && wantsKeyboard {
+            Button { controls.toggleKeyboard() } label: {
+                Image(systemName: controls.keyboardShown ? "keyboard.chevron.compact.down" : "keyboard")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(p.textSecondary.color)
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(controls.keyboardShown ? "Hide keyboard" : "Show keyboard")
+        }
     }
 
     @ViewBuilder private var carrierBadge: some View {
@@ -94,7 +197,9 @@ struct TerminalScreen: View {
     }
 
     /// Predicted echo: Adaptive / Always / Never, saved for the app and applied to the
-    /// running session at once. Only when its transport offers predictions.
+    /// running session at once. Only when its transport offers predictions. The bolt
+    /// shows what it is doing: struck through (off), outline (armed, nothing to
+    /// predict), filled on a lit cap (predicted typing on screen now or just now).
     @ViewBuilder private var predictionMenu: some View {
         if session.offersPredictions {
             Menu {
@@ -113,15 +218,14 @@ struct TerminalScreen: View {
                 }
                 .pickerStyle(.inline)
                 Text(session.predictionMode.detail)
+                Text("Now: " + session.predictionActivity.spoken)
             } label: {
-                Image(systemName: session.predictionMode == .never ? "bolt.slash" : "bolt.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(session.predictionMode == .never ? Palette.current.textTertiary.color
-                                                                      : Palette.current.textSecondary.color)
+                PredictionGlyph(state: session.predictionActivity)
                     .frame(width: 40, height: 40)
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel("Predictive echo: " + session.predictionMode.title)
+            .accessibilityLabel("Predictive echo, " + session.predictionMode.title)
+            .accessibilityValue(session.predictionActivity.spoken)
         }
     }
 
@@ -133,13 +237,15 @@ struct TerminalScreen: View {
             titleText
             carrierBadge
             Spacer(minLength: 0)
+            pasteButton
+            keyboardButton
             predictionMenu
         }
         .padding(.horizontal, 4)
         .frame(height: 32)
         // The bar has a fixed height (and in portrait, the space beside the island).
         .dynamicTypeSize(...DynamicTypeSize.large)
-        .background(Color.black.ignoresSafeArea(edges: [.top, .horizontal]))
+        .background(p.terminal.background.color.ignoresSafeArea(edges: [.top, .horizontal]))
     }
 
     /// Portrait with a notch / island: close, health and carrier left of the island,
@@ -150,17 +256,26 @@ struct TerminalScreen: View {
         // The screen's corner radius eats into the ears near the edge.
         let edge: CGFloat = 14
         return HStack(spacing: 0) {
+            // With the keyboard key up here, the right ear holds three keys, so the
+            // title moves left in place of the carrier badge (the bolt, the cards and
+            // the landscape bar still say which carrier).
             HStack(spacing: 6) {
                 closeButton
                 healthGlyph
-                carrierBadge
+                if hideKeyInRow {
+                    carrierBadge
+                } else {
+                    titleText.accessibilityLabel(session.title + (carrierLabel.map { ", over " + $0 } ?? ""))
+                }
                 Spacer(minLength: 0)
             }
             .frame(width: earWidth - edge, alignment: .leading)
             Spacer(minLength: 0)
-            HStack(spacing: 2) {
-                titleText
+            HStack(spacing: 0) {
+                if hideKeyInRow { titleText }
                 Spacer(minLength: 0)
+                pasteButton
+                keyboardButton
                 predictionMenu
             }
             .padding(.leading, Space.xs)
@@ -170,7 +285,7 @@ struct TerminalScreen: View {
         // Centre on the island, which sits a little above the middle of the band.
         .padding(.bottom, max(0, height - 60))
         .frame(height: height)
-        .background(Color.black)
+        .background(p.terminal.background.color)
         .dynamicTypeSize(...DynamicTypeSize.large)
     }
 
@@ -178,7 +293,6 @@ struct TerminalScreen: View {
     /// Doesn't take touches: the terminal underneath stays usable.
     @ViewBuilder private var linkBanner: some View {
         if let since = session.stalledSince, session.state == .running {
-            let p = Palette.current
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 Label(LinkHealth.bannerText(stalledSince: since, now: context.date), systemImage: "wifi.exclamationmark")
                     .font(Typeface.mono(12, .medium, relativeTo: .caption))
@@ -252,9 +366,9 @@ enum LinkHealth {
 /// triangle (stalled), a square (ended), a cross (failed).
 struct LinkHealthGlyph: View {
     let state: LinkHealth.State
+    @Environment(\.palette) private var p
 
     var body: some View {
-        let p = Palette.current
         Group {
             switch state {
             case .live:
@@ -288,9 +402,9 @@ private struct ConnectingCard: View {
     @ObservedObject var progress: ConnectProgress
     let cancel: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.palette) private var p
 
     var body: some View {
-        let p = Palette.current
         VStack(alignment: .leading, spacing: Space.l) {
             CardTitle(title: title, endpoint: endpoint, carrier: carrier)
             VStack(alignment: .leading, spacing: Space.m) {
@@ -310,7 +424,6 @@ private struct ConnectingCard: View {
     }
 
     private func stepRow(_ step: ConnectStep) -> some View {
-        let p = Palette.current
         let done = step < progress.step
         let active = step == progress.step
         return HStack(spacing: Space.m) {
@@ -344,9 +457,9 @@ private struct CardTitle: View {
     let title: String
     let endpoint: String?
     let carrier: String
+    @Environment(\.palette) private var p
 
     var body: some View {
-        let p = Palette.current
         VStack(alignment: .leading, spacing: Space.xxs) {
             HStack(alignment: .firstTextBaseline, spacing: Space.s) {
                 Text(title)
@@ -370,6 +483,7 @@ private struct CardTitle: View {
 
 /// The session is over: why, for how long it ran, and the two ways on.
 private struct EndedCard: View {
+    @Environment(\.palette) private var p
     let title: String
     let endpoint: String?
     let failure: String?
@@ -378,8 +492,7 @@ private struct EndedCard: View {
     let back: () -> Void
 
     private var endedTitle: some View {
-        let p = Palette.current
-        return Label {
+        Label {
             Text(failure == nil ? "Session ended" : "Connection failed")
         } icon: {
             if failure == nil {
@@ -396,12 +509,11 @@ private struct EndedCard: View {
         if let ran, ran > 0 {
             Text("ran " + LinkHealth.duration(Int(ran)))
                 .font(Typeface.mono(12, relativeTo: .caption))
-                .foregroundStyle(Palette.current.textTertiary.color)
+                .foregroundStyle(p.textTertiary.color)
         }
     }
 
     var body: some View {
-        let p = Palette.current
         // At the bottom, lightly dimmed, so the session's last output stays readable.
         ZStack(alignment: .bottom) {
             Color.black.opacity(0.35)
@@ -443,5 +555,59 @@ private struct EndedCard: View {
             .padding(.horizontal, Space.gutter)
             .padding(.bottom, Space.gutter)
         }
+    }
+}
+
+/// The session bar's predictive-echo bolt. Each state has its own shape, not only its
+/// colour: off is a struck-through bolt; armed an outline bolt; covering a filled bolt
+/// on a lit cap (like a latched modifier). No animation: it changes in place, so it
+/// never pulls the eye while typing.
+struct PredictionGlyph: View {
+    let state: PredictionIndicator.State
+    @Environment(\.palette) private var p
+
+    var body: some View {
+        ZStack {
+            switch state {
+            case .off:
+                Image(systemName: "bolt.slash")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(p.textTertiary.color)
+            case .armed:
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(p.stroke.color, lineWidth: 1)
+                    .frame(width: 24, height: 24)
+                Image(systemName: "bolt")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(p.textSecondary.color)
+            case .covering:
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(p.accent.color)
+                    .frame(width: 24, height: 24)
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(p.onAccent.color)
+            }
+        }
+        .frame(width: 24, height: 24)
+        .transaction { $0.animation = nil }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Where the hide-keyboard key lives.
+/// - `.keyboardKeyInBar` (the default): in the session bar, as a show/hide keyboard
+///   key. The row is 10 slots: 44 pt keys on a 440 pt phone in portrait, the same
+///   pitch as the keyboard's letter keys under it, with three symbols visible.
+/// - `.hideKeyInRow` (phase 1): at the right end of the row. 11 slots: 40 pt keys.
+/// `-debugKeyRow classic` brings back the second for one run (comparison shots).
+enum KeyRowVariant {
+    case hideKeyInRow, keyboardKeyInBar
+
+    static var current: KeyRowVariant {
+        #if DEBUG
+        if LaunchOptions.keyRow == "classic" { return .hideKeyInRow }
+        #endif
+        return .keyboardKeyInBar
     }
 }

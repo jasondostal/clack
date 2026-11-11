@@ -2,7 +2,8 @@ import UIKit
 
 /// The row above the keyboard, drawn as keycaps: esc, sticky ctrl and tab on the left;
 /// the symbols the iOS keyboard buries, in a scrolling strip that rests on whole keys;
-/// arrows (auto-repeat) and hide-keyboard on the right.
+/// arrows (auto-repeat) on the right, and hide-keyboard after them unless the session
+/// bar has the keyboard key (the default, which gives 44 pt keys in portrait).
 ///
 /// Replaces SwiftTerm's `TerminalAccessory`, which has a fixed key set (no ` \ * & $
 /// < > { } [ ]), spends phone width on F1-F10, and exposes no way to change keys.
@@ -13,16 +14,20 @@ import UIKit
 /// a drag that scrolls the strip never types.
 final class KeyAccessoryView: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate {
     static let height: CGFloat = 48
-    static let fixedKeyCount = 8
 
     weak var terminal: SessionTerminalView?
+    /// The hide-keyboard key on the right (false: the session bar has a keyboard key).
+    let includesHideKey: Bool
+    var fixedKeyCount: Int { 7 + (includesHideKey ? 1 : 0) }
     private let palette = Palette.current
 
     private var leftKeys: [KeycapView] = []
     private var rightKeys: [KeycapView] = []
     private var symbolKeys: [KeycapView] = []
     private var controlKey: KeycapView!
-    private let strip = FadingScrollView()
+    private let strip = SymbolStripView()
+    private lazy var leftEdge = StripEdgeView(pointsLeft: true, palette: palette)
+    private lazy var rightEdge = StripEdgeView(pointsLeft: false, palette: palette)
     private let well = UIView()
     private(set) var layout = KeyRowLayout(slot: 44, visibleSymbols: 0, margin: 0)
 
@@ -32,8 +37,9 @@ final class KeyAccessoryView: UIInputView, UIInputViewAudioFeedback, UIScrollVie
 
     var enableInputClicksWhenVisible: Bool { true }
 
-    init(terminal: SessionTerminalView) {
+    init(terminal: SessionTerminalView, includesHideKey: Bool = false) {
         self.terminal = terminal
+        self.includesHideKey = includesHideKey
         super.init(frame: CGRect(x: 0, y: 0, width: 400, height: Self.height), inputViewStyle: .keyboard)
         autoresizingMask = [.flexibleWidth]
         allowsSelfSizing = true
@@ -97,8 +103,7 @@ final class KeyAccessoryView: UIInputView, UIInputViewAudioFeedback, UIScrollVie
             repeatingKey(symbol: "arrow.down", label: "down") { $0.sendKeyDown() },
             repeatingKey(symbol: "arrow.up", label: "up") { $0.sendKeyUp() },
             repeatingKey(symbol: "arrow.right", label: "right") { $0.sendKeyRight() },
-            hide,
-        ]
+        ] + (includesHideKey ? [hide] : [])
 
         well.backgroundColor = palette.well.uiColor
         well.layer.cornerRadius = Radius.key + 3
@@ -115,6 +120,13 @@ final class KeyAccessoryView: UIInputView, UIInputViewAudioFeedback, UIScrollVie
         strip.isAccessibilityElement = false
         for key in symbolKeys { strip.addSubview(key) }
         addSubview(strip)
+        leftEdge.isHidden = true
+        addSubview(leftEdge)
+        addSubview(rightEdge)
+        strip.onEdgesChange = { [weak self] moreLeft, moreRight in
+            self?.leftEdge.isHidden = !moreLeft
+            self?.rightEdge.isHidden = !moreRight
+        }
         for key in leftKeys + rightKeys { addSubview(key) }
 
         #if DEBUG
@@ -163,7 +175,7 @@ final class KeyAccessoryView: UIInputView, UIInputViewAudioFeedback, UIScrollVie
     override func layoutSubviews() {
         super.layoutSubviews()
         let area = bounds.inset(by: UIEdgeInsets(top: 0, left: safeAreaInsets.left, bottom: 0, right: safeAreaInsets.right))
-        let newLayout = KeyRowLayout.make(width: area.width, fixedKeys: Self.fixedKeyCount, symbolCount: symbolKeys.count)
+        let newLayout = KeyRowLayout.make(width: area.width, fixedKeys: fixedKeyCount, symbolCount: symbolKeys.count)
         let slot = newLayout.slot
         var x = area.minX + newLayout.margin
         for key in leftKeys {
@@ -175,7 +187,9 @@ final class KeyAccessoryView: UIInputView, UIInputViewAudioFeedback, UIScrollVie
         for (index, key) in symbolKeys.enumerated() {
             key.frame = CGRect(x: CGFloat(index) * slot, y: 0, width: slot, height: bounds.height)
         }
-        strip.fadeWidth = round(slot * 0.42)
+        let edgeWidth: CGFloat = 12
+        leftEdge.frame = CGRect(x: well.frame.minX, y: well.frame.minY, width: edgeWidth, height: well.frame.height)
+        rightEdge.frame = CGRect(x: well.frame.maxX - edgeWidth, y: well.frame.minY, width: edgeWidth, height: well.frame.height)
         strip.contentSize = CGSize(width: CGFloat(symbolKeys.count) * slot, height: bounds.height)
         x += newLayout.stripWidth
         for key in rightKeys {
@@ -292,18 +306,18 @@ final class KeyAccessoryView: UIInputView, UIInputViewAudioFeedback, UIScrollVie
     #endif
 }
 
-/// A horizontal scroller whose edges fade out where there is more to scroll to, so
-/// the strip reads as "more this way". Touches that turn into a drag scroll (and
-/// cancel the key under the finger) even when they start on a key.
-final class FadingScrollView: UIScrollView {
-    private let fade = CAGradientLayer()
-    var fadeWidth: CGFloat = 16
+/// The symbol strip's scroller: clips crisply at its edges (no fade, which read as
+/// shading on the edge keys) and reports which ends have more keys beyond them, for
+/// the chevron tabs. Touches that turn into a drag scroll (and cancel the key under
+/// the finger) even when they start on a key.
+final class SymbolStripView: UIScrollView {
+    /// (more to the left, more to the right), on every change.
+    var onEdgesChange: ((Bool, Bool) -> Void)?
+    private var lastEdges: (Bool, Bool)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        fade.startPoint = CGPoint(x: 0, y: 0.5)
-        fade.endPoint = CGPoint(x: 1, y: 0.5)
-        layer.mask = fade
+        clipsToBounds = true
         canCancelContentTouches = true
     }
 
@@ -311,19 +325,50 @@ final class FadingScrollView: UIScrollView {
 
     override func touchesShouldCancel(in view: UIView) -> Bool { true }
 
-    // Called on every scroll (the bounds origin moves), so the fade tracks the offset.
+    // Called on every scroll (the bounds origin moves).
     override func layoutSubviews() {
         super.layoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        fade.frame = bounds
-        let width = max(bounds.width, 1)
-        let edge = min(fadeWidth / width, 0.3)
-        let moreLeft = contentOffset.x > 1
-        let moreRight = contentOffset.x + bounds.width < contentSize.width - 1
-        let solid = UIColor.black.cgColor, clear = UIColor.black.withAlphaComponent(0.08).cgColor
-        fade.colors = [moreLeft ? clear : solid, solid, solid, moreRight ? clear : solid]
-        fade.locations = [0, NSNumber(value: Double(edge)), NSNumber(value: Double(1 - edge)), 1]
-        CATransaction.commit()
+        let edges = (contentOffset.x > 1, contentOffset.x + bounds.width < contentSize.width - 1)
+        if lastEdges == nil || lastEdges! != edges {
+            lastEdges = edges
+            onEdgesChange?(edges.0, edges.1)
+        }
+    }
+}
+
+/// A tab over one end of the strip when there are more keys that way: the well's
+/// colour with a chevron, cutting the edge key off cleanly, like a key half under a
+/// case lip. Not interactive (touches reach the key under it).
+final class StripEdgeView: UIView {
+    private let chevron = UIImageView()
+    private let rule = CALayer()
+    let pointsLeft: Bool
+
+    init(pointsLeft: Bool, palette: Palette) {
+        self.pointsLeft = pointsLeft
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        backgroundColor = palette.well.uiColor
+        layer.cornerRadius = Radius.key + 2
+        layer.maskedCorners = pointsLeft ? [.layerMinXMinYCorner, .layerMinXMaxYCorner]
+                                         : [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+        chevron.image = UIImage(systemName: pointsLeft ? "chevron.compact.left" : "chevron.compact.right",
+                                withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold))
+        chevron.tintColor = palette.capLegend.uiColor.withAlphaComponent(0.6)
+        chevron.contentMode = .center
+        addSubview(chevron)
+        rule.backgroundColor = palette.stroke.mixed(with: .black, 0.2).cgColor
+        layer.addSublayer(rule)
+        rule.actions = ["position": NSNull(), "bounds": NSNull(), "frame": NSNull()]
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not used") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        chevron.frame = bounds
+        let px = 1 / (window?.screen.scale ?? 3)
+        rule.frame = CGRect(x: pointsLeft ? bounds.width - px : 0, y: 3, width: px, height: bounds.height - 6)
     }
 }

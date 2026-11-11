@@ -65,6 +65,7 @@ struct QuickConnectView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.palette) private var p
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var text = ""
     @State private var carrier: Carrier = .ssh
     @State private var usesKey = false
@@ -141,7 +142,9 @@ struct QuickConnectView: View {
 
     /// What will be used, in words: so a typo shows before connecting.
     private func parsedSummary(_ address: QuickConnectAddress) -> some View {
-        HStack(spacing: Space.s) {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.xs))
+                                                  : AnyLayout(HStackLayout(spacing: Space.s))
+        return layout {
             summaryChip("user", address.username)
             summaryChip("host", address.hostname)
             summaryChip("port", String(address.port))

@@ -1,6 +1,8 @@
 #!/bin/bash
 # Regenerates the app screenshots in tools/shots/out/ from the booted simulator, for
-# both candidate palettes (a- and b- prefixed files), then the comparison sheets.
+# both themes (a- graphite and b- slate prefixed files), checks the prediction
+# overlay's alignment (align.py), then draws the comparison sheets
+# (compare-hosts-terminal.png, compare-editor-keys.png, compare-phase2.png).
 #
 #   tools/shots/shoot.sh            # use the existing DerivedData-sim build
 #   tools/shots/shoot.sh --build    # xcodegen + build first
@@ -23,6 +25,7 @@ XL=(-UIPreferredContentSizeCategoryName UICTContentSizeCategoryAccessibilityXXXL
 cd "$ROOT"
 if [[ "${1:-}" == "--build" ]]; then
     xcodegen generate
+    "$PYTHON" "$ROOT/tools/icon/make_icon.py" --preview
     xcodebuild -scheme Clack -destination "platform=iOS Simulator,name=$SIM" \
         -derivedDataPath DerivedData-sim -skipPackagePluginValidation build -quiet
 fi
@@ -99,20 +102,75 @@ for P in $PALETTES; do
     shoot predict-landscape -demo YES -demoEchoDelay 30 -debugOrientation landscape -debugType 'echo predicted text'
     shoot predict-bigfont -demo YES -demoEchoDelay 30 -debugFontSize 21 -debugType 'echo predicted text'
 
-    # --- Not restyled yet (phase 2), still checked for coherence ---
-    # Trust on first use: new host, then a CHANGED key (default: don't connect).
+    # --- Phase 2: panels over the terminal ---
+    # Trust on first use: new host, then a CHANGED key (default: don't connect), its
+    # second step (the destructive key revealed), and at the largest text size.
     shoot hostkey-new -demo YES -demoHostKey new
     shoot hostkey-changed -demo YES -demoHostKey changed
+    shoot hostkey-changed-confirm -demo YES -demoHostKey changed -debugHostKeyConfirm YES
+    shoot hostkey-changed-xl -demo YES -demoHostKey changed "${XL[@]}"
     # Password prompt for a saved password host with no saved password (no network:
     # the prompt comes before connecting). Then the retry after a rejected password.
     shoot password-prompt -debugSampleHosts YES -open router
     shoot password-retry -demo YES -demoAuth rejected
+    shoot password-retry-xl -demo YES -demoAuth rejected "${XL[@]}"
+
+    # --- Phase 2: panels from the hosts list ---
     shoot quick-connect -debugSampleHosts YES -debugQuickConnect 'admin@[fd00::1]:2222'
+    shoot quick-connect-bad -debugSampleHosts YES -debugQuickConnect 'admin@nas.local:99999'
+    shoot quick-connect-xl -debugSampleHosts YES -debugQuickConnect 'admin@[fd00::1]:2222' "${XL[@]}"
     shoot known-hosts -debugSampleHosts YES -debugKnownHosts YES
+    shoot known-hosts-forget -debugSampleHosts YES -debugForgetHost nas.local
+    shoot known-hosts-xl -debugSampleHosts YES -debugKnownHosts YES "${XL[@]}"
+    # Keys: example keys (placeholder text) with build box and pi using one.
+    shoot keys -debugSampleHosts YES -debugSampleKeys YES -debugKeys YES
+    shoot keys-delete -debugSampleHosts YES -debugSampleKeys YES -debugKeyDelete 'laptop ed25519'
+    shoot keys-xl -debugSampleHosts YES -debugSampleKeys YES -debugKeys YES "${XL[@]}"
+    shoot key-import -debugSampleHosts YES -debugKeyImport YES
+    shoot key-import-bad -debugSampleHosts YES -debugKeyImport bad
+    shoot key-import-filled -debugSampleHosts YES -debugKeyImport filled
+    shoot hosts-reorder -debugSampleHosts YES -debugReorder YES
+    shoot hosts-delete -debugSampleHosts YES -debugDeleteHost nas
+    # The theme changes in place: Settings opens in this theme, then the other one is
+    # picked ~1 s in; Settings stays open, in the new colours.
+    shoot settings-switched -debugSampleHosts YES -debugSettings YES -debugSelectTheme "$( [[ $P == a ]] && echo b || echo a )"
+    shoot settings-xl -debugSampleHosts YES -debugSettings YES "${XL[@]}"
+
+    # --- Phase 2: terminal ---
+    # Something on the clipboard so the paste key shows enabled.
+    printf 'ls -la' | xcrun simctl pbcopy "$DEVICE"
+    # The colour scheme: the demo's test screen with the keyboard down.
+    shoot terminal-keyboard-down -demo YES -debugType 'size\n' -debugHideKeyboard YES
+    shoot selection -demo YES -debugHideKeyboard YES -debugSelectAll YES
+    # The phase-1 row (hide key in the row, 40 pt keys) next to the default (44 pt).
+    shoot keys-classic -demo YES -debugKeyRow classic
+    # Prediction indicator: off (setting Never), armed (nothing to predict: the demo
+    # echoes at once), covering (predicted typing on screen over a slow link).
+    shoot predict-off -demo YES -predictionMode never
+    shoot predict-armed -demo YES -predictionMode adaptive
+    # (covering: predict-portrait above.)
+    # Pinch: text size changed to 18 pt the way a pinch does it, with the readout; the
+    # demo's "size" then shows the transport got the new grid. Then predictions at a
+    # pinched size and at a small one (align.py checks them).
+    shoot pinch -demo YES -debugPinchTo 18 -debugPinchReadout YES -debugType 'size\n'
+    shoot predict-pinched -demo YES -demoEchoDelay 30 -debugPinchTo 19 -debugType 'echo predicted text'
+    shoot predict-small -demo YES -demoEchoDelay 30 -debugFontSize 10 -debugType 'echo predicted text'
+    # Several lines pasted ask first; a tapped link asks with the whole URL.
+    shoot paste-confirm -demo YES -debugPaste 'cd ~/src/clack\ngit pull --rebase\nmake test'
+    shoot link-confirm -demo YES -debugLink 'https://github.com/migueldeicaza/SwiftTerm/issues?q=hyperlink'
 done
 
 xcrun simctl terminate "$DEVICE" "$BUNDLE" >/dev/null 2>&1 || true
 xcrun simctl status_bar "$DEVICE" clear >/dev/null 2>&1 || true
+
+# Predicted echo must line up with the real glyphs to the pixel, in both themes, at
+# every size and orientation shot above.
+for P in $PALETTES; do
+    for f in predict-portrait predict-landscape predict-bigfont predict-pinched predict-small; do
+        printf '%s  ' "$P-$f"; "$PYTHON" "$ROOT/tools/shots/align.py" "$OUT/$P-$f.png" | tail -1
+    done
+    printf '%s  ' "$P-predict-flagged"; "$PYTHON" "$ROOT/tools/shots/align.py" "$OUT/$P-predict-flagged.png" --flagged | tail -1
+done
 
 if [[ "$PALETTES" == "a b" ]]; then
     "$PYTHON" "$ROOT/tools/shots/compare.py" "$OUT" || echo "comparison sheets skipped (needs Pillow)" >&2

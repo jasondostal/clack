@@ -227,7 +227,13 @@ struct HostListView: View {
         .environment(\.editMode, .constant(reordering ? .active : .inactive))
         .onChange(of: hosts.hosts.count) { _, count in if count < 2 { reordering = false } }
         #if DEBUG
-        .task { if LaunchOptions.reorder { reordering = true } }
+        .task {
+            if LaunchOptions.reorder { reordering = true }
+            if let name = LaunchOptions.deleteHost {
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                if let host = hosts.host(matching: name) { confirmDelete(host) }
+            }
+        }
         #endif
     }
 

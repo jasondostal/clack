@@ -169,8 +169,8 @@ final class KeyRepeatTests: XCTestCase {
 final class KeyRowLayoutTests: XCTestCase {
     private let symbols = KeyMapping.symbols.count
 
-    private func assertTiles(_ layout: KeyRowLayout, width: CGFloat, file: StaticString = #filePath, line: UInt = #line) {
-        let used = layout.slot * CGFloat(KeyAccessoryView.fixedKeyCount + layout.visibleSymbols) + 2 * layout.margin
+    private func assertTiles(_ layout: KeyRowLayout, width: CGFloat, fixedKeys: Int = 8, file: StaticString = #filePath, line: UInt = #line) {
+        let used = layout.slot * CGFloat(fixedKeys + layout.visibleSymbols) + 2 * layout.margin
         XCTAssertEqual(used, width, accuracy: 0.001, "slots fill the row exactly", file: file, line: line)
     }
 
