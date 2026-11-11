@@ -301,6 +301,35 @@ for P in $PALETTES; do
 done
 xcrun simctl terminate "$DEVICE" "$BUNDLE" >/dev/null 2>&1 || true
 xcrun simctl status_bar "$DEVICE" clear >/dev/null 2>&1 || true
+
+    # --- Many hosts: import from SSH config, search, groups (Clack/Sources/Hosts/HostsLaunchOptions.swift) ---
+    # Every shot starts from a known list (-debugFreshHosts): the sample hosts for the
+    # import (nas is the duplicate, "laptop ed25519" the matched key), or the grouped
+    # example set (twelve hosts, "work" and "homelab"). -debugCollapseGroups resets the
+    # per-device collapse state each time ("-" names no group).
+    xcrun simctl status_bar "$DEVICE" override --time 9:41 --batteryState charged --batteryLevel 100 >/dev/null 2>&1 || true
+    SAMPLE=(-debugFreshHosts YES -debugSampleHosts YES -debugSampleKeys YES)
+    GROUPED=(-debugFreshHosts YES -debugGroupedHosts YES)
+    # The paste step with the example config, its preview (Include and Match skipped, a
+    # jump host, forwards, the duplicate further down), and a host with no User.
+    shoot import-paste "${SAMPLE[@]}" -debugImport sample
+    shoot import-preview "${SAMPLE[@]}" -debugImport preview
+    shoot import-preview-xl "${SAMPLE[@]}" -debugImport preview "${XL[@]}"
+    shoot import-user "${SAMPLE[@]}" -debugImport user
+    # Imported: the hosts screen offers Undo import.
+    shoot hosts-import-undo "${SAMPLE[@]}" -debugImportUndo YES
+    # Groups expanded, collapsed, searching, at the largest text size, with sessions open.
+    shoot hosts-groups "${GROUPED[@]}" -debugCollapseGroups -
+    shoot hosts-groups-collapsed "${GROUPED[@]}" -debugCollapseGroups work,homelab
+    shoot hosts-search "${GROUPED[@]}" -debugCollapseGroups - -debugHostSearch deploy
+    shoot hosts-groups-xl "${GROUPED[@]}" -debugCollapseGroups work "${XL[@]}"
+    SETTLE=7 shoot hosts-groups-sessions "${GROUPED[@]}" -debugCollapseGroups - -debugDemoHosts YES -debugOpenSessions 'build box,nas' -debugShowSession hosts
+    SETTLE=7 shoot hosts-groups-sessions-xl "${GROUPED[@]}" -debugCollapseGroups - -debugDemoHosts YES -debugOpenSessions 'build box,nas' -debugShowSession hosts "${XL[@]}"
+    # The editor's Group row, and renaming a group from its header.
+    shoot editor-group "${GROUPED[@]}" -debugEditor db -debugEditorScroll group
+    shoot group-rename "${GROUPED[@]}" -debugGroupName work
+    xcrun simctl terminate "$DEVICE" "$BUNDLE" >/dev/null 2>&1 || true
+    xcrun simctl status_bar "$DEVICE" clear >/dev/null 2>&1 || true
 done
 xcrun simctl terminate "$DEVICE" "$BUNDLE" >/dev/null 2>&1 || true
 xcrun simctl status_bar "$DEVICE" clear >/dev/null 2>&1 || true

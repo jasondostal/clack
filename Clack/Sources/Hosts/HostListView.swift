@@ -21,6 +21,16 @@ struct HostListView: View {
     @State private var reordering = false
     /// Opened once the quick-connect panel has finished closing.
     @State private var pendingSession: SessionTarget?
+    /// The last import, offered for undoing until dismissed.
+    @State private var lastImport: HostImportReceipt?
+    /// The search field's text (shown once there are more than a handful of hosts).
+    @State private var query = ""
+    /// Search is open: its field takes Quick connect's place, and the cards above the
+    /// hosts (open sessions, offers) step aside until it closes.
+    @State private var searchOpen = false
+    @FocusState private var searchFocused: Bool
+    /// Collapsed group sections, this device only (HostGroupCollapse).
+    @AppStorage(HostGroupCollapse.key) private var collapsedText = ""
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.palette) private var p
 
@@ -38,6 +48,12 @@ struct HostListView: View {
         case files(FilesTarget)
         /// A host's port forwards (live state while a session to it is up).
         case forwards(HostProfile)
+        /// Import from SSH config, with text to start from (a file opened elsewhere).
+        case importConfig(String)
+        /// A group's new name.
+        case renameGroup(String)
+        /// A new group for a host (its card's Group menu).
+        case newGroup(UUID)
 
         var id: String {
             switch self {
@@ -52,6 +68,9 @@ struct HostListView: View {
             case .files(.host(let host)): return "files-" + host.id.uuidString
             case .files(.demo): return "files-demo"
             case .forwards(let host): return "forwards-" + host.id.uuidString
+            case .importConfig: return "import"
+            case .renameGroup(let name): return "rename-group-" + name
+            case .newGroup(let id): return "new-group-" + id.uuidString
             }
         }
     }
@@ -67,7 +86,8 @@ struct HostListView: View {
                             Spacer(minLength: Space.xl)
                             EmptyHostsView(addHost: { panel = .newHost },
                                            quickConnect: { panel = .quickConnect(prefill: "") },
-                                           demo: { openSession(.demo) })
+                                           demo: { openSession(.demo) },
+                                           importConfig: { panel = .importConfig("") })
                             Spacer(minLength: Space.xl)
                             Spacer(minLength: 0)
                         }
@@ -95,6 +115,18 @@ struct HostListView: View {
                 case .settings: SettingsView()
                 case .files(let target): FileBrowserView(target: target)
                 case .forwards(let host): ForwardsPanelView(host: host, session: Self.debugForwardSession(for: host))
+                case .importConfig(let text):
+                    SSHConfigImportView(initialText: text, startsOnPreview: !text.isEmpty) { receipt in
+                        lastImport = receipt.isEmpty ? nil : receipt
+                    }
+                case .renameGroup(let name):
+                    GroupNameView(title: "Rename group", initial: name, existing: hosts.groupNames, confirmTitle: "Rename") { new in
+                        renameGroup(name, to: new)
+                    }
+                case .newGroup(let id):
+                    GroupNameView(title: "New group", initial: "", existing: hosts.groupNames, confirmTitle: "Add") { name in
+                        setGroup(name, for: id)
+                    }
                 }
             }
             .environment(\.palette, p)
@@ -103,6 +135,7 @@ struct HostListView: View {
         .confirmationPanel($confirmation)
         #if DEBUG
         .overlay { JumpPromptPreview() }
+        .task { await applyHostsDebugState() }
         #endif
         .alert(errorTitle, isPresented: Binding(get: { errorMessage != nil },
                                                 set: { if !$0 { errorMessage = nil; errorTitle = "Couldn't save" } })) {
@@ -134,8 +167,16 @@ struct HostListView: View {
                     .padding(.trailing, Space.s)
                     .accessibilityHint("Stops reordering")
             } else {
+            if offersSearch && !searchOpen {
+                Button(action: openSearch) { Image(systemName: "magnifyingglass") }
+                    .buttonStyle(IconButtonStyle())
+                    .accessibilityLabel("Search hosts")
+            }
             Menu {
                 Button { panel = .quickConnect(prefill: "") } label: { Label("Quick connect", systemImage: "bolt") }
+                Button { panel = .importConfig("") } label: {
+                    Label("Import from SSH config", systemImage: "square.and.arrow.down.on.square")
+                }
                 Button { openSession(.demo) } label: { Label("Demo session", systemImage: "terminal") }
                 Button { panel = .files(.demo) } label: { Label("Demo files", systemImage: "folder") }
                 Divider()
@@ -145,7 +186,10 @@ struct HostListView: View {
                 Button { panel = .settings } label: { Label("Settings", systemImage: "gearshape") }
                 if hosts.hosts.count > 1 {
                     Divider()
-                    Button { withAnimation(Motion.animation(reduceMotion: Motion.reduceMotion)) { reordering = true } } label: {
+                    Button {
+                        closeSearch()
+                        withAnimation(Motion.animation(reduceMotion: Motion.reduceMotion)) { reordering = true }
+                    } label: {
                         Label("Reorder hosts", systemImage: "arrow.up.arrow.down")
                     }
                 }
@@ -154,7 +198,7 @@ struct HostListView: View {
             }
             .buttonStyle(IconButtonStyle())
             .accessibilityLabel("More")
-            .accessibilityHint("Quick connect, demo session, keys, known hosts, snippets, settings and reordering")
+            .accessibilityHint("Quick connect, import from SSH config, demo session, keys, known hosts, snippets, settings and reordering")
             Button { panel = .newHost } label: { Image(systemName: "plus") }
                 .buttonStyle(IconButtonStyle(prominent: true))
                 .accessibilityLabel("Add host")
@@ -207,17 +251,26 @@ struct HostListView: View {
                     SectionNote("Drag a card by its handle to move it. Done when finished.", symbol: "arrow.up.arrow.down")
                         .padding(.horizontal, Space.gutter)
                         .padding(.bottom, Space.s)
+                } else if searchOpen {
+                    searchRow
+                        .padding(.horizontal, Space.gutter)
+                        .padding(.bottom, Space.s)
                 } else {
                     quickConnectBar
                         .padding(.horizontal, Space.gutter)
                         .padding(.bottom, Space.s)
                 }
-                if let offer = saveOffer, !reordering {
+                if let offer = saveOffer, !reordering, !searchOpen {
                     saveOfferCard(offer)
                         .padding(.horizontal, Space.gutter)
                         .padding(.bottom, Space.s)
                 }
-                if !reordering {
+                if let receipt = lastImport, !reordering, !searchOpen {
+                    importCard(receipt)
+                        .padding(.horizontal, Space.gutter)
+                        .padding(.bottom, Space.s)
+                }
+                if !reordering, !searchOpen {
                     OpenSessionsStrip(manager: sessions, open: { sessions.show($0) }, end: confirmEnd)
                     suspendedSessions
                 }
@@ -226,35 +279,7 @@ struct HostListView: View {
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
 
-            ForEach(hosts.hosts) { host in
-                let open = sessions.session(for: .host(host))
-                HostCard(host: host, lastConnected: activity.lastConnected(host.id),
-                         reordering: reordering,
-                         openSession: open.map(sessions.summary),
-                         jumpNote: JumpRouteText.cardNote(for: host, lookup: { hosts.host(id: $0) }),
-                         connect: { openSession(.host(host)) },
-                         edit: { panel = .editHost(host) },
-                         duplicate: { duplicate(host) },
-                         delete: { confirmDelete(host) },
-                         files: { panel = .files(.host(host)) },
-                         newSession: open == nil ? nil : { openNewSession(.host(host)) },
-                         endSession: open.map { controller in { confirmEnd(controller) } },
-                         forwards: host.forwards.isEmpty ? nil : { panel = .forwards(host) })
-                    .padding(.horizontal, Space.gutter)
-                    .padding(.vertical, Space.xs + 1)
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button { confirmDelete(host) } label: { Label("Delete", systemImage: "trash") }
-                            .tint(p.error.color.opacity(0.85))
-                        Button { panel = .editHost(host) } label: { Label("Edit", systemImage: "pencil") }
-                            .tint(p.stroke.color)
-                    }
-            }
-            .onMove { source, destination in
-                do { try hosts.move(fromOffsets: source, toOffset: destination) } catch { errorMessage = error.localizedDescription }
-            }
+            hostRows
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
@@ -275,6 +300,273 @@ struct HostListView: View {
         }
         #endif
     }
+
+    // MARK: Hosts, groups, search
+
+    private var collapsed: Set<String> { HostGroupCollapse.decode(collapsedText) }
+
+    private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    /// The header's search key: once there are more than a handful of hosts.
+    private var offersSearch: Bool {
+        !reordering && hosts.hosts.count > HostFilter.searchThreshold
+    }
+
+    private func openSearch() {
+        withAnimation(Motion.animation(reduceMotion: Motion.reduceMotion)) { searchOpen = true }
+        Task {
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            searchFocused = true
+        }
+    }
+
+    private func closeSearch() {
+        searchFocused = false
+        withAnimation(Motion.animation(reduceMotion: Motion.reduceMotion)) {
+            query = ""
+            searchOpen = false
+        }
+    }
+
+    private var searchResults: [HostProfile] {
+        HostFilter.filter(hosts.hosts, query: query, jumpName: { host in host.jumpHostID.flatMap { hosts.host(id: $0)?.displayName } })
+    }
+
+    /// The cards: search results (flat), the plain list, or group sections (ungrouped first).
+    @ViewBuilder private var hostRows: some View {
+        if searching {
+            let results = searchResults
+            if results.isEmpty {
+                Text("No host matches \u{201C}\(query.trimmingCharacters(in: .whitespaces))\u{201D}. Search looks at names, addresses, users, groups and jump hosts.")
+                    .font(.subheadline)
+                    .foregroundStyle(p.textSecondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, Space.gutter)
+                    .padding(.vertical, Space.s)
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            }
+            ForEach(results) { host in card(host) }
+        } else if !hosts.hosts.contains(where: { $0.group != nil }) {
+            ForEach(hosts.hosts) { host in card(host) }
+                .onMove { source, destination in
+                    do { try hosts.move(fromOffsets: source, toOffset: destination) } catch { errorMessage = error.localizedDescription }
+                }
+        } else {
+            let collapsed = self.collapsed
+            ForEach(HostSections.sections(hosts.hosts)) { section in
+                if let group = section.group {
+                    HostGroupHeader(name: group, count: section.hosts.count, collapsed: collapsed.contains(group) && !reordering,
+                                    reordering: reordering,
+                                    toggle: { toggleCollapsed(group) },
+                                    rename: { panel = .renameGroup(group) },
+                                    delete: { confirmDeleteGroup(group, count: section.hosts.count) })
+                        .padding(.horizontal, Space.gutter)
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                        .moveDisabled(true)
+                }
+                if section.group.map({ !collapsed.contains($0) || reordering }) ?? true {
+                    ForEach(section.hosts) { host in card(host) }
+                        .onMove { source, destination in
+                            do { try hosts.move(inGroup: section.group, fromOffsets: source, toOffset: destination) } catch {
+                                errorMessage = error.localizedDescription
+                            }
+                        }
+                }
+            }
+        }
+    }
+
+    private func card(_ host: HostProfile) -> some View {
+        let open = sessions.session(for: .host(host))
+        return HostCard(host: host, lastConnected: activity.lastConnected(host.id),
+                        reordering: reordering,
+                        openSession: open.map(sessions.summary),
+                        jumpNote: JumpRouteText.cardNote(for: host, lookup: { hosts.host(id: $0) }),
+                        connect: { openSession(.host(host)) },
+                        edit: { panel = .editHost(host) },
+                        duplicate: { duplicate(host) },
+                        delete: { confirmDelete(host) },
+                        files: { panel = .files(.host(host)) },
+                        newSession: open == nil ? nil : { openNewSession(.host(host)) },
+                        endSession: open.map { controller in { confirmEnd(controller) } },
+                        forwards: host.forwards.isEmpty ? nil : { panel = .forwards(host) },
+                        groups: hosts.groupNames,
+                        setGroup: { setGroup($0, for: host.id) },
+                        newGroup: { panel = .newGroup(host.id) })
+            .padding(.horizontal, Space.gutter)
+            .padding(.vertical, Space.xs + 1)
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button { confirmDelete(host) } label: { Label("Delete", systemImage: "trash") }
+                    .tint(p.error.color.opacity(0.85))
+                Button { panel = .editHost(host) } label: { Label("Edit", systemImage: "pencil") }
+                    .tint(p.stroke.color)
+            }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: Space.s) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(p.textSecondary.color)
+                .accessibilityHidden(true)
+            TextField("Search hosts", text: $query,
+                      prompt: Text("Search hosts").foregroundStyle(p.textTertiary.color))
+                .font(Typeface.mono(15, relativeTo: .body))
+                .foregroundStyle(p.text.color)
+                .tint(p.accent.color)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.webSearch)
+                .submitLabel(.go)
+                .focused($searchFocused)
+                .onSubmit {
+                    // Return on a single match connects to it.
+                    let results = searchResults
+                    if searching, results.count == 1 {
+                        searchFocused = false
+                        openSession(.host(results[0]))
+                    }
+                }
+                .accessibilityHint("Names, addresses, users, groups and jump hosts. Return connects when one host matches.")
+            if !query.isEmpty {
+                Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                    .foregroundStyle(p.textTertiary.color)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityLabel("Clear search")
+            }
+        }
+        .modifier(FieldWell(focused: searchFocused, problem: false))
+    }
+
+    /// The search well and the X that closes search.
+    private var searchRow: some View {
+        HStack(spacing: Space.xs) {
+            searchField
+            CloseButton(label: "Close search", action: closeSearch)
+                .padding(.trailing, -Space.s)
+        }
+    }
+
+    private func toggleCollapsed(_ group: String) {
+        var set = collapsed
+        if set.contains(group) { set.remove(group) } else { set.insert(group) }
+        withAnimation(Motion.animation(reduceMotion: Motion.reduceMotion)) {
+            collapsedText = HostGroupCollapse.encode(set)
+        }
+    }
+
+    private func setGroup(_ group: String?, for id: UUID) {
+        do { try hosts.setGroup(group, for: id) } catch { errorMessage = error.localizedDescription }
+    }
+
+    private func renameGroup(_ old: String, to new: String) {
+        do {
+            try hosts.renameGroup(old, to: new)
+            var set = collapsed
+            if set.remove(old) != nil { set.insert(new) }
+            collapsedText = HostGroupCollapse.encode(set)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func confirmDeleteGroup(_ group: String, count: Int) {
+        confirmation = ConfirmationRequest(
+            title: "Delete group \(group)?",
+            message: count == 1 ? "Its host stays, ungrouped. Nothing else changes." : "Its \(count) hosts stay, ungrouped. Nothing else changes.",
+            confirmTitle: "Delete group", confirmSymbol: "folder.badge.minus", destructive: true,
+            confirm: {
+                do {
+                    try hosts.deleteGroup(group)
+                    var set = collapsed
+                    set.remove(group)
+                    collapsedText = HostGroupCollapse.encode(set)
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
+            })
+    }
+
+    /// "Imported 5 hosts", with Undo import (one step: the store takes it all back).
+    private func importCard(_ receipt: HostImportReceipt) -> some View {
+        let added = receipt.created.count, updated = receipt.replaced.count
+        var title = added > 0 ? "Imported \(SSHConfigImportView.count(added, "host"))" : "Updated \(SSHConfigImportView.count(updated, "host"))"
+        if added > 0, updated > 0 { title += ", updated \(updated)" }
+        return VStack(alignment: .leading, spacing: Space.m) {
+            HStack(alignment: .top, spacing: Space.m) {
+                Image(systemName: "square.and.arrow.down.on.square.fill")
+                    .font(.title3)
+                    .foregroundStyle(p.live.color)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    Text(title)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(p.text.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("From your SSH config. Not what you expected? Undo takes it all back.")
+                        .font(.footnote)
+                        .foregroundStyle(p.textSecondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Button { lastImport = nil } label: { Image(systemName: "xmark") }
+                    .buttonStyle(IconButtonStyle())
+                    .padding(.top, -Space.s)
+                    .padding(.trailing, -Space.s)
+                    .accessibilityLabel("Keep the import")
+            }
+            Button { undoImport(receipt) } label: {
+                Label("Undo import", systemImage: "arrow.uturn.backward").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+        }
+        .padding(Space.l)
+        .cardBackground()
+        .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+            .strokeBorder(p.live.color.opacity(0.35), lineWidth: 1))
+        .accessibilityElement(children: .contain)
+    }
+
+    private func undoImport(_ receipt: HostImportReceipt) {
+        do {
+            try hosts.undoImport(receipt)
+        } catch {
+            errorTitle = "Couldn't undo"
+            errorMessage = error.localizedDescription
+            return
+        }
+        lastImport = nil
+        for id in receipt.created {
+            activity.forget(id)
+            Task { try? await CredentialStore.shared.deletePassword(hostID: id) }
+        }
+        Haptics.key()
+    }
+
+    #if DEBUG
+    /// -debugHostSearch, -debugImport, -debugImportUndo, -debugGroupName (HostsLaunchOptions.swift).
+    private func applyHostsDebugState() async {
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        if let search = LaunchOptions.hostSearch {
+            searchOpen = true
+            query = search
+        }
+        if LaunchOptions.importConfig != nil { panel = .importConfig("") }
+        if LaunchOptions.importUndo {
+            let plan = SSHConfigImporter.plan(SSHConfigImportView.debugSample, existing: hosts.hosts, keys: [])
+            let changes = plan.changes(SSHImportChoices())
+            lastImport = try? hosts.importHosts(created: changes.created, updated: changes.updated)
+        }
+        if let group = LaunchOptions.renameGroup { panel = .renameGroup(group) }
+    }
+    #endif
+
 
     /// Mosh sessions kept from an earlier run (see ResumeCoordinator), and what happened
     /// to one that was ended.
@@ -460,6 +752,11 @@ struct HostCard: View {
     var endSession: (() -> Void)? = nil
     /// Opens the host's port forwards panel. nil: no item (the host has none).
     var forwards: (() -> Void)? = nil
+    /// The groups to offer in its Group menu, and what picking one (or None, or a new
+    /// one) does. nil setGroup: no Group menu.
+    var groups: [String] = []
+    var setGroup: ((String?) -> Void)? = nil
+    var newGroup: (() -> Void)? = nil
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.palette) private var p
@@ -538,6 +835,24 @@ struct HostCard: View {
         }
         Button(action: edit) { Label("Edit", systemImage: "pencil") }
         Button(action: duplicate) { Label("Duplicate", systemImage: "plus.square.on.square") }
+        if let setGroup {
+            Menu {
+                Button { setGroup(nil) } label: {
+                    if host.group == nil { Label("None", systemImage: "checkmark") } else { Text("None") }
+                }
+                ForEach(groups, id: \.self) { name in
+                    Button { setGroup(name) } label: {
+                        if host.group == name { Label(name, systemImage: "checkmark") } else { Text(name) }
+                    }
+                }
+                if let newGroup {
+                    Divider()
+                    Button(action: newGroup) { Label("New group\u{2026}", systemImage: "plus") }
+                }
+            } label: {
+                Label("Group", systemImage: "folder")
+            }
+        }
         Divider()
         Button(role: .destructive, action: delete) { Label("Delete", systemImage: "trash") }
     }
@@ -649,6 +964,7 @@ struct EmptyHostsView: View {
     let addHost: () -> Void
     let quickConnect: () -> Void
     let demo: () -> Void
+    var importConfig: (() -> Void)? = nil
     @Environment(\.palette) private var p
 
     var body: some View {
@@ -680,6 +996,13 @@ struct EmptyHostsView: View {
                     }
                 }
                 .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+                if let importConfig {
+                    Button(action: importConfig) {
+                        Label("Import from SSH config", systemImage: "square.and.arrow.down.on.square").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+                    .accessibilityHint("Turns the hosts in an SSH config file into saved hosts")
+                }
             }
             .padding(.top, Space.s)
         }

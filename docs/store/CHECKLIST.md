@@ -29,6 +29,7 @@ given.
    encryption is exempt. Recommendation: keep `true` and answer from
    docs/store/export-compliance.md; add `ITSEncryptionExportComplianceCode` later if Apple
    issues one.
+6a. DONE-IN-REPO: the app registers the `ssh` URL scheme (CFBundleURLTypes in project.yml): an `ssh://user@host:port` link opens Quick connect filled in and never connects by itself; no review note needed.
 7. DECISION-NEEDED: alternate icon AppIcon-Esc is compiled in (ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES)
    but nothing in the app lets the user pick it. Harmless for review. Recommendation:
    leave it for a later "App icon" setting, or remove the build setting to save ~0.3 MB.

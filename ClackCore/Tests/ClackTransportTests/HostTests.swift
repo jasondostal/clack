@@ -21,3 +21,23 @@ final class HostTests: XCTestCase {
         XCTAssertEqual(back.carrier, .mosh)
     }
 }
+
+final class HostGroupFieldTests: XCTestCase {
+    func testGroupRoundTrips() throws {
+        let h = HostProfile(name: "n", hostname: "host.example", username: "u", auth: .password, group: "homelab")
+        let back = try JSONDecoder().decode(HostProfile.self, from: JSONEncoder().encode(h))
+        XCTAssertEqual(back, h)
+        XCTAssertEqual(back.group, "homelab")
+    }
+
+    func testAnUngroupedHostHasNoGroupKey() throws {
+        let h = HostProfile(name: "n", hostname: "host.example", username: "u", auth: .password)
+        let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(h)) as? [String: Any]
+        XCTAssertNil(object?["group"])
+    }
+
+    func testARecordFromBeforeGroupsDecodesUngrouped() throws {
+        let old = #"{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","name":"n","hostname":"host.example","port":22,"username":"u","auth":{"password":{}},"carrier":"ssh"}"#
+        XCTAssertNil(try JSONDecoder().decode(HostProfile.self, from: Data(old.utf8)).group)
+    }
+}

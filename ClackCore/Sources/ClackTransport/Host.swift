@@ -20,11 +20,14 @@ public struct HostProfile: Identifiable, Equatable, Sendable, Codable {
     /// Port forwards that run while an SSH connection to this host is up (not over
     /// mosh: no SSH connection stays open).
     public var forwards: [PortForward]
+    /// The group the host is listed under ("work", "homelab"); nil = ungrouped.
+    public var group: String?
 
     public init(
         id: UUID = UUID(), name: String, hostname: String, port: Int = 22,
         username: String, auth: AuthMethod, startupCommand: String? = nil,
-        carrier: Carrier = .ssh, jumpHostID: UUID? = nil, forwards: [PortForward] = []
+        carrier: Carrier = .ssh, jumpHostID: UUID? = nil, forwards: [PortForward] = [],
+        group: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -36,18 +39,19 @@ public struct HostProfile: Identifiable, Equatable, Sendable, Codable {
         self.carrier = carrier
         self.jumpHostID = jumpHostID
         self.forwards = forwards
+        self.group = group
     }
 
     /// The name shown for this host: its name, or the hostname when it has none.
     public var displayName: String { name.isEmpty ? hostname : name }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, hostname, port, username, auth, startupCommand, carrier, jumpHostID, forwards
+        case id, name, hostname, port, username, auth, startupCommand, carrier, jumpHostID, forwards, group
     }
 
     // Hosts saved before `carrier` existed decode as plain SSH; before jump hosts and
-    // forwards, as direct with none. A forward this build can't read (a kind from a
-    // newer one) is dropped rather than failing the whole host.
+    // forwards, as direct with none; before groups, as ungrouped. A forward this build
+    // can't read (a kind from a newer one) is dropped rather than failing the whole host.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
@@ -60,9 +64,10 @@ public struct HostProfile: Identifiable, Equatable, Sendable, Codable {
         carrier = try c.decodeIfPresent(Carrier.self, forKey: .carrier) ?? .ssh
         jumpHostID = try c.decodeIfPresent(UUID.self, forKey: .jumpHostID)
         forwards = (try c.decodeIfPresent([Lossy<PortForward>].self, forKey: .forwards) ?? []).compactMap(\.value)
+        group = try c.decodeIfPresent(String.self, forKey: .group)
     }
 
-    // A host without a jump host or forwards encodes exactly as before they existed.
+    // A host without a jump host, forwards or a group encodes exactly as before they existed.
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id)
@@ -75,6 +80,7 @@ public struct HostProfile: Identifiable, Equatable, Sendable, Codable {
         try c.encode(carrier, forKey: .carrier)
         try c.encodeIfPresent(jumpHostID, forKey: .jumpHostID)
         if !forwards.isEmpty { try c.encode(forwards, forKey: .forwards) }
+        try c.encodeIfPresent(group, forKey: .group)
     }
 }
 

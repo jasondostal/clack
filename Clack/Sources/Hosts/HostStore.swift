@@ -107,6 +107,115 @@ final class HostStore: ObservableObject {
         try commit(edited: [])
     }
 
+    // MARK: Groups
+
+    /// The groups in use, in the order the hosts screen lists them.
+    var groupNames: [String] { HostSections.groupNames(hosts) }
+
+    /// A move inside one group's section (offsets are within that section). The other
+    /// hosts keep their places in the whole list.
+    func move(inGroup group: String?, fromOffsets source: IndexSet, toOffset destination: Int) throws {
+        let section = hosts.filter { $0.group == group }.map(\.id)
+        var reordered = section
+        reordered.move(fromOffsets: source, toOffset: destination)
+        guard reordered != section else { return }
+        for index in source where section.indices.contains(index) { meta[section[index]]?.rank = .nan }
+        var slots = reordered.makeIterator()
+        let byID = Dictionary(hosts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        hosts = hosts.map { $0.group == group ? byID[slots.next()!]! : $0 }
+        try commit(edited: [])
+    }
+
+    /// Puts a host in a group (nil: ungrouped).
+    func setGroup(_ group: String?, for id: UUID) throws {
+        guard let index = hosts.firstIndex(where: { $0.id == id }), hosts[index].group != group else { return }
+        hosts[index].group = group
+        try commit(edited: [id])
+    }
+
+    /// Renames a group on every host in it (into another group's name: they join it).
+    func renameGroup(_ old: String, to new: String) throws {
+        guard old != new else { return }
+        var edited: Set<UUID> = []
+        for index in hosts.indices where hosts[index].group == old {
+            hosts[index].group = new
+            edited.insert(hosts[index].id)
+        }
+        guard !edited.isEmpty else { return }
+        try commit(edited: edited)
+    }
+
+    /// Ends a group: its hosts stay, ungrouped.
+    func deleteGroup(_ name: String) throws {
+        var edited: Set<UUID> = []
+        for index in hosts.indices where hosts[index].group == name {
+            hosts[index].group = nil
+            edited.insert(hosts[index].id)
+        }
+        guard !edited.isEmpty else { return }
+        try commit(edited: edited)
+    }
+
+    // MARK: Import
+
+    /// Adds `created` (at the end, in order) and replaces `updated` (by id) in one save:
+    /// all of it or, if saving fails, none. The receipt undoes exactly this.
+    @discardableResult
+    func importHosts(created: [HostProfile], updated: [HostProfile]) throws -> HostImportReceipt {
+        let saved = (hosts, meta, tombstones)
+        var receipt = HostImportReceipt()
+        for host in updated {
+            guard let index = hosts.firstIndex(where: { $0.id == host.id }) else { continue }
+            receipt.replaced.append(hosts[index])
+            receipt.written.append(host)
+            hosts[index] = host
+        }
+        let existing = Set(hosts.map(\.id))
+        for host in created where !existing.contains(host.id) && !receipt.created.contains(host.id) {
+            hosts.append(host)
+            receipt.created.append(host.id)
+        }
+        do {
+            try commit(edited: Set(receipt.created).union(receipt.written.map(\.id)))
+        } catch {
+            (hosts, meta, tombstones) = saved
+            throw error
+        }
+        return receipt
+    }
+
+    /// Takes an import back in one save: its new hosts are deleted (hosts that went
+    /// through them connect directly) and the hosts it updated get their old values
+    /// back, unless they have been edited since (that edit is kept).
+    func undoImport(_ receipt: HostImportReceipt) throws {
+        let saved = (hosts, meta, tombstones)
+        let removed = Set(receipt.created)
+        let present = removed.filter { id in hosts.contains { $0.id == id } }
+        hosts.removeAll { removed.contains($0.id) }
+        var edited: Set<UUID> = []
+        for (before, after) in zip(receipt.replaced, receipt.written) {
+            guard let index = hosts.firstIndex(where: { $0.id == before.id }), hosts[index] == after else { continue }
+            hosts[index] = before
+            if let jump = before.jumpHostID, removed.contains(jump) { hosts[index].jumpHostID = nil }
+            edited.insert(before.id)
+        }
+        for index in hosts.indices where hosts[index].jumpHostID.map(removed.contains) == true {
+            hosts[index].jumpHostID = nil
+            edited.insert(hosts[index].id)
+        }
+        let stamp = clock.tick()
+        for id in present {
+            meta[id] = nil
+            tombstones[id] = stamp
+        }
+        do {
+            try commit(edited: edited, also: Set(present))
+        } catch {
+            (hosts, meta, tombstones) = saved
+            throw error
+        }
+    }
+
     /// Stamps edited hosts, re-ranks whatever the change put out of order, saves, and
     /// reports every id whose record changed.
     private func commit(edited: Set<UUID>, also: Set<UUID> = []) throws {
@@ -223,6 +332,17 @@ final class HostStore: ObservableObject {
         var meta: [String: Meta]?
         var tombstones: [String: Date]?
     }
+}
+
+/// What one import did, so it can be taken back in one step (`HostStore.undoImport`).
+struct HostImportReceipt: Equatable {
+    /// Hosts it added.
+    var created: [UUID] = []
+    /// Hosts it changed, as they were before, and as it left them.
+    var replaced: [HostProfile] = []
+    var written: [HostProfile] = []
+
+    var isEmpty: Bool { created.isEmpty && replaced.isEmpty }
 }
 
 extension HostProfile {
