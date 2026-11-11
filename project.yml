@@ -36,6 +36,15 @@ targets:
         UILaunchScreen:
           UIColorName: LaunchBackground
         UIRequiresFullScreen: true
+        # JetBrains Mono NL (SIL OFL 1.1, see Clack/Resources/Fonts/JetBrainsMono-OFL.txt):
+        # the terminal font and the app's data labels.
+        UIAppFonts:
+          - JetBrainsMonoNL-Regular.ttf
+          - JetBrainsMonoNL-Italic.ttf
+          - JetBrainsMonoNL-Bold.ttf
+          - JetBrainsMonoNL-BoldItalic.ttf
+          - JetBrainsMonoNL-Medium.ttf
+          - JetBrainsMonoNL-SemiBold.ttf
         UIUserInterfaceStyle: Dark
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

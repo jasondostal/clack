@@ -5,6 +5,11 @@ enum AppSettings {
     /// `PredictionMode` raw value. A launch argument `-predictionMode always` overrides
     /// it for one run (the argument domain wins over the app's saved value).
     static let predictionModeKey = "predictionMode"
+    /// Bool, default off: play Clack's own key click on the accessory row (instead of
+    /// the system keyboard click, which follows Settings > Sounds > Keyboard Clicks).
+    static let keySoundKey = "keySound"
+    /// Bool, default on: a light haptic per accessory key press.
+    static let keyHapticsKey = "keyHaptics"
 
     static func predictionMode(in defaults: UserDefaults = .standard) -> PredictionMode {
         defaults.string(forKey: predictionModeKey).flatMap(PredictionMode.init(rawValue:)) ?? .adaptive
@@ -12,5 +17,13 @@ enum AppSettings {
 
     static func setPredictionMode(_ mode: PredictionMode, in defaults: UserDefaults = .standard) {
         defaults.set(mode.rawValue, forKey: predictionModeKey)
+    }
+
+    static func keySound(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: keySoundKey) == nil ? false : defaults.bool(forKey: keySoundKey)
+    }
+
+    static func keyHaptics(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: keyHapticsKey) == nil ? true : defaults.bool(forKey: keyHapticsKey)
     }
 }
