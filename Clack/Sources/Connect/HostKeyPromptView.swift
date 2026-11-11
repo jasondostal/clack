@@ -46,6 +46,7 @@ struct HostKeyPromptView: View {
                         .foregroundStyle(p.textSecondary.color)
                         .lineLimit(2)
                         .truncationMode(.middle)
+                    if let route = request.route { RouteNote(text: route) }
                 }
             }
             Text("This is the first connection to this server. Compare its fingerprint with the server's own before trusting it; Clack remembers it and warns you if it ever changes.")
@@ -119,6 +120,7 @@ struct HostKeyPromptView: View {
             .accessibilityFocused($headerFocused)
 
             VStack(alignment: .leading, spacing: Space.l) {
+                if let route = request.route { RouteNote(text: route) }
                 Text("The server is presenting a different key from the one you trusted before. Someone may be intercepting this connection. It can also mean the server was reinstalled or its keys were rotated: confirm with whoever runs it before continuing.")
                     .font(.subheadline)
                     .foregroundStyle(p.text.color)

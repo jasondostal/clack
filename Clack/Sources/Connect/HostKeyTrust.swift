@@ -9,6 +9,9 @@ struct HostKeyRequest: Identifiable, Equatable {
     let presented: HostKey
     /// Non-nil when the key CHANGED since we last trusted this host.
     let previous: HostKey?
+    /// Where this host sits on the way through jump hosts ("Jump host on the way to
+    /// db", "Reached through bastion"); nil for a direct connection.
+    var route: String? = nil
 
     var isChange: Bool { previous != nil }
 }
@@ -45,6 +48,7 @@ enum HostKeyTrust {
         presented: HostKey,
         known: HostKey?,
         endpoint: String,
+        route: String? = nil,
         ask: (HostKeyRequest) async -> Bool,
         remember: (HostKey) -> Void
     ) async -> Bool {
@@ -52,11 +56,11 @@ enum HostKeyTrust {
         case .trusted:
             return true
         case .unknown:
-            let trust = await ask(HostKeyRequest(endpoint: endpoint, presented: presented, previous: nil))
+            let trust = await ask(HostKeyRequest(endpoint: endpoint, presented: presented, previous: nil, route: route))
             if trust { remember(presented) }
             return trust
         case .changed(let previous):
-            let trust = await ask(HostKeyRequest(endpoint: endpoint, presented: presented, previous: previous))
+            let trust = await ask(HostKeyRequest(endpoint: endpoint, presented: presented, previous: previous, route: route))
             if trust { remember(presented) }
             return trust
         }

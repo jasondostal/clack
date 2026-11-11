@@ -23,11 +23,18 @@ struct CarrierConnectors: Sendable {
         }
     }
 
+    // Both reach the server through `SSHJumpHost.current` when the connector set one
+    // (HostConnector.route): their SSH options name none.
     static let live = CarrierConnectors(
         ssh: { host, credential, size, known, validate in
-            try await SSHTransport.connect(host: host, credential: credential, size: size,
-                                           knownHostKey: known, validateHostKey: validate,
-                                           options: SessionLocale.sshOptions())
+            // The host's port forwards run on this session's connection while it is up.
+            let transport = try await SSHTransport.connect(host: host, credential: credential, size: size,
+                                                           knownHostKey: known, validateHostKey: validate,
+                                                           options: SessionLocale.sshOptions(), forwards: host.forwards)
+            if let forwarder = transport.forwarder {
+                await ForwardsRegistry.shared.register(forwarder, host: host)
+            }
+            return transport
         },
         mosh: { host, credential, size, known, validate in
             // The session applies the current setting again once running; this only
@@ -74,8 +81,30 @@ struct StoredKeyMaterial: Sendable, Equatable {
 /// `.questions` requests, through `SignInQuestions`; the host's password answers a
 /// lone "Password:" by itself once. Every kind of connection gets this (terminal,
 /// mosh bootstrap, Files), since it rides on the connect call's task.
+///
+/// Jump hosts (a host's "Connect through"): `route(to:)` signs in to each jump host
+/// first, outermost first, each through this same loop with its own credential and its
+/// own host key check, and every prompt says which hop it is for. The connection to the
+/// host itself then runs through the innermost one (`SSHJumpHost.current`). A failure
+/// on a hop names the hop. The jump connections close once nothing uses them.
 @MainActor
 final class HostConnector {
+    /// Opens one jump host once its credential is resolved; the hop before it, if any,
+    /// is `SSHJumpHost.current`. A seam so tests needn't reach a server.
+    typealias JumpOpen = @Sendable (
+        _ host: HostProfile, _ credential: Credential, _ knownHostKey: HostKey?, _ validateHostKey: @escaping HostKeyValidator
+    ) async throws -> SSHJumpHost
+
+    /// Saved hosts by id, for jump hosts. The app points it at its host store at launch
+    /// (one line in ClackApp); connectors made before or without it see no jump hosts,
+    /// and connecting through one says the jump host is missing.
+    static var hostLookup: @MainActor (UUID) -> HostProfile? = { _ in nil }
+
+    static let liveJump: JumpOpen = { host, credential, known, validate in
+        try await SSHJumpHost.connect(host: host, credential: credential, knownHostKey: known, validateHostKey: validate,
+                                      options: SSHOptions(environment: [:]))
+    }
+
     typealias AskHostKey = @MainActor @Sendable (HostKeyRequest) async -> Bool
     typealias AskSecret = @MainActor (CredentialRequest) async -> CredentialAnswer?
 
@@ -88,6 +117,9 @@ final class HostConnector {
     private let askSecret: AskSecret
     /// Debug only: accept never-seen keys without asking (never a CHANGED key).
     var autoTrustNewKeys = false
+    /// Where jump hosts are looked up (defaults to `HostConnector.hostLookup`).
+    var lookupHost: @MainActor (UUID) -> HostProfile? = { HostConnector.hostLookup($0) }
+    var openJump: JumpOpen = HostConnector.liveJump
     /// Told as the attempt moves on (for the connecting card).
     var onStep: (@MainActor @Sendable (ConnectStep) -> Void)?
 
@@ -95,6 +127,8 @@ final class HostConnector {
     /// again. Dropped with the session. Readable so a second connection to the same
     /// host from this session (Files) can be handed it, in memory only.
     private(set) var typedSecret: String?
+    /// The same, for each jump host signed in to on the way (by host id).
+    private var hopSecrets: [UUID: String] = [:]
 
     init(credentials: any CredentialSource = CredentialStore.shared,
          knownHosts: KnownHostsStore = .shared,
@@ -112,6 +146,7 @@ final class HostConnector {
 
     func forgetTypedSecret() {
         typedSecret = nil
+        hopSecrets.removeAll()
     }
 
     /// Starts this connector with a secret another connector to the same host already
@@ -125,44 +160,94 @@ final class HostConnector {
 
     func connect(_ host: HostProfile, size: TerminalSize) async throws -> any TerminalTransport {
         let connect = carriers.connect(for: host.carrier)
-        return try await signIn(host) { credential, known, validate in
-            try await connect(host, credential, size, known, validate)
+        return try await route(to: host) { route in
+            try await signIn(host, route: route) { credential, known, validate in
+                try await connect(host, credential, size, known, validate)
+            }
+        }
+    }
+
+    /// Signs in to `host`'s jump hosts (none for a direct host), then runs `body` with
+    /// the innermost as `SSHJumpHost.current`, so the connection `body` makes goes
+    /// through them. `body` gets the words its prompts should carry ("Reached through
+    /// bastion"). The jump connections are released when `body` returns: whatever it
+    /// opened holds them for as long as it lives.
+    ///
+    /// Throws `JumpRoute.Failure` (missing jump host, loop, too many hops) before
+    /// connecting, and `SSHJumpError` (naming the hop) when a hop fails.
+    func route<T>(to host: HostProfile, _ body: (_ route: String?) async throws -> T) async throws -> T {
+        let lookup = lookupHost
+        let chain = try JumpRoute.resolve(host, lookup: { lookup($0) })
+        guard !chain.isEmpty else { return try await body(nil) }
+        var via: SSHJumpHost?
+        do {
+            for (index, hop) in chain.enumerated() {
+                let openJump = self.openJump
+                let next = try await SSHJumpHost.$current.withValue(via) {
+                    try await signIn(hop, route: JumpRouteText.hop(index: index, of: chain.count, target: host), isHop: true) {
+                        credential, known, validate in
+                        try await openJump(hop, credential, known, validate)
+                    }
+                }
+                via?.release()  // the next hop holds it now
+                via = next
+            }
+        } catch {
+            via?.release()
+            throw error
+        }
+        defer { via?.release() }
+        return try await SSHJumpHost.$current.withValue(via) {
+            try await body(JumpRouteText.target(through: chain))
         }
     }
 
     /// The sign-in loop every kind of connection to `host` shares (the terminal, the
-    /// file browser): resolve the credential, call `open` with it and the host key
-    /// check (and a responder for the server's questions, as
+    /// file browser, a jump host on the way): resolve the credential, call `open` with
+    /// it and the host key check (and a responder for the server's questions, as
     /// `KeyboardInteractive.responder`), and ask again after a rejected password or
-    /// passphrase.
+    /// passphrase. `route` goes on every prompt (see `JumpRouteText`); `isHop` keeps a
+    /// jump host's typed secret apart from the host's own.
     func signIn<Connection>(
         _ host: HostProfile,
+        route: String? = nil,
+        isHop: Bool = false,
         open: (_ credential: Credential, _ knownHostKey: HostKey?, _ validateHostKey: @escaping HostKeyValidator) async throws -> Connection
     ) async throws -> Connection {
         var failure: String?
         while true {
-            let attempt = try await resolve(host, failure: failure)
+            let attempt = try await resolve(host, failure: failure, route: route, isHop: isHop)
             let questions = SignInQuestions(
                 password: host.auth == .password ? attempt.secret?.value : nil,
                 account: HostKeyTrust.endpoint(hostname: host.hostname, port: host.port, username: host.username),
-                isPasswordHost: host.auth == .password, canSave: canSaveSecrets, ask: askSecret)
+                isPasswordHost: host.auth == .password, canSave: canSaveSecrets, route: route, ask: askSecret)
             let responder: KeyboardInteractiveResponder = { challenge in try await questions.respond(challenge) }
             onStep?(.connecting)
             do {
                 let known = knownHosts.key(hostname: host.hostname, port: host.port)
-                let validator = hostKeyValidator(for: host)
+                let validator = hostKeyValidator(for: host, route: route)
                 let connection = try await KeyboardInteractive.$responder.withValue(responder) {
                     try await open(attempt.credential, known, validator)
                 }
-                await keep(attempt, host: host, questions: questions)
+                await keep(attempt, host: host, questions: questions, isHop: isHop)
                 return connection
-            } catch TransportError.authFailed(let reason)
-                        where attempt.secret != nil && AuthFailure.isWrongSecret(reason, kind: attempt.secret!.kind) {
-                typedSecret = nil
+            } catch let error {
+                guard let secret = attempt.secret, let reason = AuthFailure.rejectedSecret(error, kind: secret.kind) else {
+                    throw error
+                }
+                setTyped(nil, for: host, isHop: isHop)
                 failure = reason
                 // Back round: resolve() now always asks the user.
             }
         }
+    }
+
+    private func typed(for host: HostProfile, isHop: Bool) -> String? {
+        isHop ? hopSecrets[host.id] : typedSecret
+    }
+
+    private func setTyped(_ secret: String?, for host: HostProfile, isHop: Bool) {
+        if isHop { hopSecrets[host.id] = secret } else { typedSecret = secret }
     }
 
     // MARK: Credentials
@@ -181,8 +266,9 @@ final class HostConnector {
     }
 
     /// `failure` non-nil = the previous secret was rejected: ask, don't reuse.
-    private func resolve(_ host: HostProfile, failure: String?) async throws -> Attempt {
+    private func resolve(_ host: HostProfile, failure: String?, route: String?, isHop: Bool) async throws -> Attempt {
         let account = HostKeyTrust.endpoint(hostname: host.hostname, port: host.port, username: host.username)
+        let typedSecret = typed(for: host, isHop: isHop)
         switch host.auth {
         case .password:
             if failure == nil {
@@ -194,7 +280,7 @@ final class HostConnector {
                 }
             }
             let answer = try await ask(CredentialRequest(kind: .password, account: account, failure: failure,
-                                                         canSave: canSaveSecrets))
+                                                         canSave: canSaveSecrets, route: route))
             return Attempt(credential: .password(answer.secret),
                            secret: .init(kind: .password, value: answer.secret, answer: answer))
 
@@ -214,7 +300,7 @@ final class HostConnector {
                                secret: .init(kind: .passphrase, value: known, keyID: id))
             }
             let answer = try await ask(CredentialRequest(kind: .passphrase(keyName: material.name), account: account,
-                                                         failure: failure, canSave: canSaveSecrets))
+                                                         failure: failure, canSave: canSaveSecrets, route: route))
             return Attempt(credential: .privateKey(openSSH: material.openSSH, passphrase: answer.secret),
                            secret: .init(kind: .passphrase, value: answer.secret, answer: answer, keyID: id))
         }
@@ -229,9 +315,9 @@ final class HostConnector {
     /// it to the Keychain if the user asked to. A password typed into the server's own
     /// "Password:" prompt counts as the host's password; one the server turned down
     /// there is neither kept nor saved.
-    private func keep(_ attempt: Attempt, host: HostProfile, questions: SignInQuestions) async {
+    private func keep(_ attempt: Attempt, host: HostProfile, questions: SignInQuestions, isHop: Bool) async {
         if let typed = questions.typedPassword {
-            typedSecret = typed.secret
+            setTyped(typed.secret, for: host, isHop: isHop)
             guard typed.save, canSaveSecrets else { return }
             do { try await credentials.setPassword(typed.secret, hostID: host.id) } catch {
                 NSLog("Clack: could not save the secret to the Keychain: %@", "\(error)")
@@ -240,7 +326,7 @@ final class HostConnector {
         }
         if questions.passwordRejected { return }
         guard let secret = attempt.secret, let answer = secret.answer else { return }
-        typedSecret = answer.secret
+        setTyped(answer.secret, for: host, isHop: isHop)
         guard answer.save, canSaveSecrets else { return }
         do {
             switch secret.kind {
@@ -254,7 +340,7 @@ final class HostConnector {
 
     // MARK: Host keys
 
-    private func hostKeyValidator(for host: HostProfile) -> HostKeyValidator {
+    private func hostKeyValidator(for host: HostProfile, route: String?) -> HostKeyValidator {
         let endpoint = HostKeyTrust.endpoint(hostname: host.hostname, port: host.port)
         let knownHosts = self.knownHosts
         let askHostKey = self.askHostKey
@@ -266,6 +352,7 @@ final class HostConnector {
                 presented: presented,
                 known: known,
                 endpoint: endpoint,
+                route: route,
                 ask: { request in
                     if autoTrustNewKeys && !request.isChange { return true }
                     return await askHostKey(request)
@@ -288,6 +375,20 @@ final class HostConnector {
 /// PrivateKeyParser). Only a wrong secret is worth asking the user again for;
 /// "the server doesn't accept passwords" or "key not in authorized_keys" are not.
 enum AuthFailure {
+    /// The server's words when `error` is a wrong password or passphrase (on the host
+    /// itself or on a jump host on the way), nil for any other failure.
+    static func rejectedSecret(_ error: Error, kind: SecretKind) -> String? {
+        let reason: String
+        if case TransportError.authFailed(let text) = error {
+            reason = text
+        } else if let hop = error as? SSHJumpError, case .authFailed(let text) = hop.error {
+            reason = text
+        } else {
+            return nil
+        }
+        return isWrongSecret(reason, kind: kind) ? reason : nil
+    }
+
     static func isWrongSecret(_ reason: String, kind: SecretKind) -> Bool {
         switch kind {
         case .password: return reason.contains("rejected the password")

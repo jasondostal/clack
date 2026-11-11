@@ -49,6 +49,7 @@ final class SignInQuestions {
     /// The host signs in with a password: a lone no-echo prompt is asking for it.
     private let isPasswordHost: Bool
     private let canSave: Bool
+    private let route: String?
     private let ask: Ask
 
     private var attempt = 0
@@ -65,11 +66,12 @@ final class SignInQuestions {
     /// How many times the user was asked.
     private(set) var askedCount = 0
 
-    init(password: String?, account: String, isPasswordHost: Bool, canSave: Bool, ask: @escaping Ask) {
+    init(password: String?, account: String, isPasswordHost: Bool, canSave: Bool, route: String? = nil, ask: @escaping Ask) {
         self.password = password
         self.account = account
         self.isPasswordHost = isPasswordHost
         self.canSave = canSave
+        self.route = route
         self.ask = ask
     }
 
@@ -96,7 +98,8 @@ final class SignInQuestions {
         let isPassword = isPasswordHost && questions.isSinglePassword
         let offerSave = canSave && isPassword
         askedCount += 1
-        let request = CredentialRequest(kind: .questions(questions), account: account, failure: failure, canSave: offerSave)
+        let request = CredentialRequest(kind: .questions(questions), account: account, failure: failure, canSave: offerSave,
+                                        route: route)
         guard let answer = await ask(request), answer.responses.count == challenge.prompts.count else {
             throw CredentialError.promptCancelled
         }
@@ -168,6 +171,7 @@ struct ServerQuestionsPromptView: View {
                             .foregroundStyle(p.textSecondary.color)
                             .lineLimit(3)
                             .truncationMode(.middle)
+                        if let route = request.route { RouteNote(text: route) }
                     }
                 }
                 if let failure = request.failure {

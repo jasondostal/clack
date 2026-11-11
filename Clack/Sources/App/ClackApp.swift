@@ -19,6 +19,7 @@ struct ClackApp: App {
         }
         #endif
         let hosts = HostStore()
+        HostConnector.hostLookup = { [weak hosts] id in hosts?.host(id: id) }  // jump hosts
         let activity = HostActivityStore()
         let snippets = SnippetStore()
         let sync = CloudSync.forApp(hosts: hosts, activity: activity, snippets: snippets)

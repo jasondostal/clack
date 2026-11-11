@@ -18,6 +18,8 @@ struct CredentialRequest: Identifiable, Equatable {
     let failure: String?
     /// Whether to offer "save to Keychain" (not for quick-connect hosts).
     let canSave: Bool
+    /// Where this host sits on the way through jump hosts (see `HostKeyRequest.route`).
+    var route: String? = nil
 }
 
 struct CredentialAnswer: Equatable {
@@ -121,6 +123,7 @@ struct CredentialPromptView: View {
                             .foregroundStyle(p.textSecondary.color)
                             .lineLimit(3)
                             .truncationMode(.middle)
+                        if let route = request.route { RouteNote(text: route) }
                     }
                 }
                 if let failure = request.failure {
