@@ -92,6 +92,13 @@ public enum SSHKeyFormat {
         section.appendSSHString(publicKey)
         section.appendSSHString(key.rawRepresentation + publicKey)  // seed || public, as OpenSSH stores it
         section.appendSSHString(Data(comment.utf8))
+        return openSSHFile(publicBlob: publicBlob, privateSection: section)
+    }
+
+    /// An unencrypted openssh-key-v1 file around a public key blob and a private section
+    /// (check words, key, comment; padding is added here).
+    static func openSSHFile(publicBlob: Data, privateSection: Data) -> String {
+        var section = privateSection
         var pad: UInt8 = 1
         while section.count % 8 != 0 {  // cipher "none" has an 8-byte block
             section.append(pad)
@@ -161,8 +168,8 @@ public enum SSHKeyFormat {
         var section = container.privateSection
         guard let check0 = section.readInteger(as: UInt32.self), let check1 = section.readInteger(as: UInt32.self),
               check0 == check1, let type = section.readSSHStringValue() else { return nil }
-        // Fields before the comment: ed25519 pk, sk; ECDSA curve, Q, d.
-        let fields = type == "ssh-ed25519" ? 2 : type.hasPrefix("ecdsa-sha2-") ? 3 : 0
+        // Fields before the comment: ed25519 pk, sk; ECDSA curve, Q, d; RSA n, e, d, iqmp, p, q.
+        let fields = type == "ssh-ed25519" ? 2 : type.hasPrefix("ecdsa-sha2-") ? 3 : type == "ssh-rsa" ? 6 : 0
         guard fields > 0 else { return nil }
         for _ in 0..<fields where section.readSSHBuffer() == nil { return nil }
         return section.readSSHStringValue()

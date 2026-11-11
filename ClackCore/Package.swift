@@ -18,9 +18,11 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", from: "1.99.3"),
-        // Apple's upstream (not a fork): connection, key exchange, auth, channels.
-        // OpenSSH private-key decryption is our own (ClackSSH/OpenSSHKeyCipher.swift).
-        .package(url: "https://github.com/apple/swift-nio-ssh.git", from: "0.15.1"),
+        // Apple's swift-nio-ssh 0.15.1, vendored with a small patch for RSA keys and
+        // keyboard-interactive auth (Vendor/swift-nio-ssh/PATCHES.md): connection, key
+        // exchange, auth, channels. OpenSSH private-key decryption is our own
+        // (ClackSSH/OpenSSHKeyCipher.swift).
+        .package(path: "Vendor/swift-nio-ssh"),
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.81.0"),
         .package(url: "https://github.com/apple/swift-crypto.git", from: "3.12.3"),
     ],
@@ -34,6 +36,8 @@ let package = Package(
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "Crypto", package: "swift-crypto"),
+                // RSA keys (also what the vendored NIOSSH signs RSA with).
+                .product(name: "_CryptoExtras", package: "swift-crypto"),
             ]
         ),
         // AES from CommonCrypto, zlib and Network.framework from the OS. SwiftTerm (headless)
@@ -49,6 +53,10 @@ let package = Package(
                 // For the in-process SSH server the client is tested against.
                 .product(name: "NIOSSH", package: "swift-nio-ssh"),
                 .product(name: "NIOPosix", package: "swift-nio"),
+                // For byte-level tests of the vendored swift-nio-ssh patch.
+                .product(name: "NIOEmbedded", package: "swift-nio"),
+                .product(name: "Crypto", package: "swift-crypto"),
+                .product(name: "_CryptoExtras", package: "swift-crypto"),
             ]
         ),
         .testTarget(

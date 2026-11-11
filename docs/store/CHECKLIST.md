@@ -14,15 +14,12 @@ given.
 3. DONE-IN-REPO: Release builds clean for the simulator and for generic iOS (unsigned);
    debug launch flags, sample data, the Secure Enclave stand-in and CLACK_DEBUG_KEY are
    compiled out of Release (#if DEBUG; checked in the binary's strings).
-4. TODO-OWNER (other lane / small fix): the host key card's "Cancel" button lays out as
-   an empty narrow pill beside "Trust and connect" (Clack/Sources/Connect/HostKeyPromptView.swift,
-   the `AdaptiveStack` in `unknown`: `.layoutPriority(1)` plus `maxWidth: .infinity` on
-   both buttons starves Cancel of width). Every first connection shows this card, so fix
-   it before submitting. Likely fix: drop `.layoutPriority(1)` or give Cancel
-   `.fixedSize()`; check the changed-key card too.
-5. TODO-OWNER: merge the RSA / keyboard-interactive lane if it is to ship in 1.0, then
-   apply docs/store/README.md "Pending another lane" and re-check export-compliance.md
-   (RSA may bundle BoringSSL).
+4. DONE-IN-REPO: the host key card's "Cancel" button no longer lays out as an empty
+   sliver beside "Trust and connect" (checked in the simulator; the card can go back
+   into the screenshot set).
+5. DONE-IN-REPO: RSA keys and keyboard-interactive sign-in are merged; the description,
+   export-compliance.md, NOTICE and Acknowledgements reflect them (the app now bundles
+   BoringSSL for RSA).
 6. DECISION-NEEDED: `ITSAppUsesNonExemptEncryption` is `true` in project.yml (with a
    comment recording that the owner files the documentation). Options: keep `true`
    (App Store Connect asks the encryption questions per build and may require

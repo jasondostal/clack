@@ -11,7 +11,8 @@ SwiftTerm 1.99.3
            authors; (c) 2014-2016 SourceLair Private Company; (c) 2012-2013 Christopher
            Jeffrey; (c) 2016 Ryan L McIntyre. Text: Clack/Resources/Licenses/SwiftTerm-MIT.txt
 
-SwiftNIO SSH 0.15.1 (swift-nio-ssh)
+SwiftNIO SSH 0.15.1 (swift-nio-ssh), modified by Clack: see the vendored copy's entry
+below
   Source:  https://github.com/apple/swift-nio-ssh
   Licence: Apache 2.0. Copyright Apple Inc. and the SwiftNIO project authors.
            Text: Clack/Resources/Licenses/Apache-2.0.txt
@@ -23,12 +24,23 @@ their internal modules)
            Text: Clack/Resources/Licenses/Apache-2.0.txt; its NOTICE:
            Clack/Resources/Licenses/SwiftNIO-NOTICE.txt
 
-Swift Crypto 3.15.1 (swift-crypto: Crypto; on iOS this re-exports Apple CryptoKit, and
-its BoringSSL copy is not built)
+Swift Crypto 3.15.1 (swift-crypto: Crypto, which on iOS re-exports Apple CryptoKit,
+and _CryptoExtras for RSA, which links the package's BoringSSL copy)
   Source:  https://github.com/apple/swift-crypto
   Licence: Apache 2.0. Copyright Apple Inc. and the SwiftCrypto project authors.
            Text: Clack/Resources/Licenses/Apache-2.0.txt; its NOTICE:
            Clack/Resources/Licenses/SwiftCrypto-NOTICE.txt
+
+BoringSSL (the copy inside swift-crypto, Sources/CCryptoBoringSSL)
+  Source:  https://boringssl.googlesource.com/boringssl
+  Licence: Apache 2.0. Copyright The BoringSSL Authors, The OpenSSL Project Authors and
+           other contributors named in its sources. Text: Clack/Resources/Licenses/Apache-2.0.txt
+
+Swift ASN.1 (swift-asn1: SwiftASN1, used by _CryptoExtras)
+  Source:  https://github.com/apple/swift-asn1
+  Licence: Apache 2.0. Copyright Apple Inc. and the SwiftASN1 project authors.
+           Text: Clack/Resources/Licenses/Apache-2.0.txt; its NOTICE:
+           Clack/Resources/Licenses/SwiftASN1-NOTICE.txt
 
 Swift Atomics 1.3.1 (swift-atomics) and Swift Collections 1.7.6 (swift-collections:
 DequeModule and its internal modules), used by SwiftNIO
@@ -37,7 +49,7 @@ DequeModule and its internal modules), used by SwiftNIO
            project authors. Text: Clack/Resources/Licenses/Apache-2.0-Swift-Runtime-Exception.txt
 
 Resolved but not in the app: swift-argument-parser (SwiftTerm's tools), swift-png and h
-(SwiftTerm on non-Apple platforms), swift-asn1 (swift-crypto's BoringSSL build),
+(SwiftTerm on non-Apple platforms),
 swift-system (SwiftNIO's file system module). clack-cli and the tests use more of
 swift-nio; they are not shipped.
 
@@ -65,3 +77,14 @@ App icon (AppIcon, and the alternate AppIcon-Esc)
            "esc" legend of the alternate is set in the bundled JetBrains Mono NL Bold
            (SIL OFL 1.1 allows using the font to produce images).
   Licence: CC0 1.0 (public domain dedication), the project's own work.
+
+swift-nio-ssh 0.15.1 (vendored, patched)
+  Files:   ClackCore/Vendor/swift-nio-ssh/ (the NIOSSH library and its tests)
+  Source:  https://github.com/apple/swift-nio-ssh, tag 0.15.1
+           (commit d1985926494b624e751b379009dc83f3395fd88a)
+  Licence: Apache License 2.0, Copyright Apple Inc. and the SwiftNIO project authors.
+           Full text: ClackCore/Vendor/swift-nio-ssh/LICENSE.txt.
+  Changes: Clack adds RSA keys and signatures (rsa-sha2-256/512), server-sig-algs
+           (RFC 8308) and keyboard-interactive authentication (RFC 4256); every changed
+           region is marked CLACK PATCH and listed in
+           ClackCore/Vendor/swift-nio-ssh/PATCHES.md.

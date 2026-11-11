@@ -36,8 +36,13 @@ final class ServerKexInitTests: XCTestCase {
     }
 
     func testMismatchMessages() {
+        // RSA host keys with SHA-2 signatures are supported now; only SHA-1 ssh-rsa is not.
         let rsaOnly = ServerKexInit(keyExchange: ["curve25519-sha256"], hostKeys: ["rsa-sha2-512", "rsa-sha2-256"], ciphers: ["aes256-gcm@openssh.com"])
-        XCTAssertEqual(rsaOnly.mismatchDescription, "The server only offers rsa-sha2-512, rsa-sha2-256 host keys; this client supports ed25519 and ECDSA host keys (RSA is not supported yet).")
+        XCTAssertNil(rsaOnly.mismatchDescription)
+        let sha1RSAOnly = ServerKexInit(keyExchange: ["curve25519-sha256"], hostKeys: ["ssh-rsa"], ciphers: ["aes256-gcm@openssh.com"])
+        XCTAssertEqual(sha1RSAOnly.mismatchDescription, "The server only offers ssh-rsa host keys; this client supports ed25519, ECDSA and RSA (rsa-sha2-512/256) host keys (not ssh-rsa, which signs with SHA-1).")
+        let dssOnly = ServerKexInit(keyExchange: ["curve25519-sha256"], hostKeys: ["ssh-dss"], ciphers: ["aes256-gcm@openssh.com"])
+        XCTAssertEqual(dssOnly.mismatchDescription, "The server only offers ssh-dss host keys; this client supports ed25519, ECDSA and RSA (rsa-sha2-512/256) host keys.")
         let ciphers = ServerKexInit(keyExchange: ["curve25519-sha256"], hostKeys: ["ssh-ed25519"], ciphers: ["aes256-ctr"])
         XCTAssertEqual(ciphers.mismatchDescription?.hasPrefix("The server offers no cipher this client supports (server: aes256-ctr;"), true)
         let fine = ServerKexInit(keyExchange: ["curve25519-sha256"], hostKeys: ["ssh-ed25519"], ciphers: ["aes128-gcm@openssh.com"])

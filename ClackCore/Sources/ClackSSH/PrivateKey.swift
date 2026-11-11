@@ -4,16 +4,21 @@ import NIOCore
 import NIOSSH
 import ClackTransport
 
-/// Turns OpenSSH-format private key text into a key NIOSSH can sign with.
+/// Turns private key text into a key NIOSSH can sign with.
 ///
-/// Supported, unencrypted or passphrase-protected (bcrypt KDF with aes128/192/256-ctr,
+/// OpenSSH format, unencrypted or passphrase-protected (bcrypt KDF with aes128/192/256-ctr,
 /// aes128/192/256-cbc or aes128/256-gcm@openssh.com; `ssh-keygen` uses aes256-ctr):
 /// - ssh-ed25519
 /// - ecdsa-sha2-nistp256 / nistp384 / nistp521
+/// - ssh-rsa, 2048 bits or more (signs with rsa-sha2-512/256 via the vendored swift-nio-ssh)
 ///
-/// Not supported (each fails with a specific `authFailed` message):
-/// - RSA: Apple's swift-nio-ssh has no RSA keys or signatures, and no API to add a key type.
-/// - chacha20-poly1305 encrypted files, FIDO `sk-*` keys, PEM/PKCS#8 files.
+/// RSA keys also in PEM form ("BEGIN RSA PRIVATE KEY", optionally encrypted with
+/// AES-128/192/256-CBC or DES-EDE3-CBC the old OpenSSL way) and unencrypted PKCS#8
+/// ("BEGIN PRIVATE KEY"); see RSAKeys.swift.
+///
+/// Not supported (each fails with a specific `authFailed` message): chacha20-poly1305
+/// encrypted files, FIDO `sk-*` keys, DSA, RSA under 2048 bits, encrypted PKCS#8, and PEM
+/// files of other key types.
 enum PrivateKeyParser {
     struct Failure: Error, Equatable, CustomStringConvertible {
         let message: String
@@ -24,14 +29,18 @@ enum PrivateKeyParser {
     static let maximumBcryptRounds: UInt32 = 4096
 
     static func parse(openSSH text: String, passphrase: String?) throws -> NIOSSHPrivateKey {
-        let container = try Container(text: text)
         let passphrase = passphrase.flatMap { $0.isEmpty ? nil : $0 }
+        if let pem = try PEMPrivateKey(text: text) {
+            return try pem.rsaComponents(passphrase: passphrase).privateKey()
+        }
+        let container = try Container(text: text)
 
         switch container.keyType {
         case "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521":
             break
         case "ssh-rsa":
-            throw Failure(message: "RSA keys are not supported yet: the SSH library this app uses (swift-nio-ssh) has no RSA support. Use an ed25519 key (`ssh-keygen -t ed25519`).")
+            // Refused before asking for a passphrase: the size is in the clear.
+            try RSAKeyComponents.checkSize(RSAKeyComponents.bits(publicKeyBlob: container.publicBlob) ?? 0)
         default:
             throw Failure(message: "Unsupported private key type \(container.keyType).")
         }
@@ -53,6 +62,8 @@ enum PrivateKeyParser {
         let key: NIOSSHPrivateKey
         if keyType == "ssh-ed25519" {
             key = try parseEd25519(&section)
+        } else if keyType == "ssh-rsa" {
+            key = try RSAKeyComponents.readOpenSSH(&section).privateKey()
         } else {
             key = try parseECDSA(&section, keyType: keyType)
         }
@@ -160,7 +171,7 @@ enum PrivateKeyParser {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed.hasPrefix(begin), trimmed.hasSuffix(end) else {
                 if trimmed.hasPrefix("-----BEGIN") {
-                    throw Failure(message: "Only OpenSSH-format private keys are supported (this looks like a PEM key). Convert it with `ssh-keygen -p -f <key>`.")
+                    throw Failure(message: "Not an OpenSSH-format private key (this looks like a PEM key: only RSA keys can be read in PEM form). Convert it with `ssh-keygen -p -f <key>`.")
                 }
                 throw Failure(message: "Not an OpenSSH private key (missing BEGIN OPENSSH PRIVATE KEY).")
             }

@@ -10,6 +10,8 @@ final class ScratchSSHD {
     let port: Int
     let clientKeyPath: String
     let authorizedKeysPath: String
+    /// The host key's .pub file.
+    let hostKeyPath: String
     let user = NSUserName()
 
     static var scripts: URL {
@@ -19,7 +21,9 @@ final class ScratchSSHD {
             .appendingPathComponent("tools/test-sshd")
     }
 
-    static func start() throws -> ScratchSSHD {
+    /// `hostKeyType`: ed25519 or rsa (the server's only host key). `extraConfig`: more
+    /// sshd_config lines.
+    static func start(hostKeyType: String = "ed25519", extraConfig: String? = nil) throws -> ScratchSSHD {
         guard FileManager.default.isExecutableFile(atPath: "/usr/sbin/sshd") else { throw XCTSkip("needs /usr/sbin/sshd") }
         let script = scripts.appendingPathComponent("start.sh").path
         guard FileManager.default.isExecutableFile(atPath: script) else { throw XCTSkip("missing \(script)") }
@@ -27,17 +31,20 @@ final class ScratchSSHD {
         for _ in 0..<5 {
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("clack-sshd-\(UUID().uuidString.prefix(8))")
             let port = Int.random(in: 40_000..<60_000)
-            let (status, out, err) = try run(script, [dir.path, "\(port)"])
+            var environment = ["CLACK_TEST_SSHD_HOST_KEY_TYPE": hostKeyType]
+            if let extraConfig { environment["CLACK_TEST_SSHD_EXTRA_CONFIG"] = extraConfig }
+            let (status, out, err) = try run(script, [dir.path, "\(port)"], environment: environment)
             if status == 0 {
                 var env: [String: String] = [:]
                 for line in out.split(separator: "\n") {
                     let parts = line.split(separator: "=", maxSplits: 1).map(String.init)
                     if parts.count == 2 { env[parts[0]] = parts[1] }
                 }
-                guard let key = env["CLACK_TEST_LOCAL_SSHD_KEY"], let authorized = env["CLACK_TEST_LOCAL_SSHD_AUTHORIZED_KEYS"] else {
+                guard let key = env["CLACK_TEST_LOCAL_SSHD_KEY"], let authorized = env["CLACK_TEST_LOCAL_SSHD_AUTHORIZED_KEYS"],
+                      let hostKey = env["CLACK_TEST_LOCAL_SSHD_HOST_KEY"] else {
                     throw NSError(domain: "ScratchSSHD", code: 1, userInfo: [NSLocalizedDescriptionKey: "start.sh printed: \(out)"])
                 }
-                return ScratchSSHD(dir: dir, port: port, clientKeyPath: key, authorizedKeysPath: authorized)
+                return ScratchSSHD(dir: dir, port: port, clientKeyPath: key, authorizedKeysPath: authorized, hostKeyPath: hostKey)
             }
             lastError = err
             _ = try? run(scripts.appendingPathComponent("stop.sh").path, [dir.path])
@@ -45,11 +52,12 @@ final class ScratchSSHD {
         throw NSError(domain: "ScratchSSHD", code: 2, userInfo: [NSLocalizedDescriptionKey: "sshd did not start: \(lastError)"])
     }
 
-    private init(dir: URL, port: Int, clientKeyPath: String, authorizedKeysPath: String) {
+    private init(dir: URL, port: Int, clientKeyPath: String, authorizedKeysPath: String, hostKeyPath: String) {
         self.dir = dir
         self.port = port
         self.clientKeyPath = clientKeyPath
         self.authorizedKeysPath = authorizedKeysPath
+        self.hostKeyPath = hostKeyPath
     }
 
     /// Adds a public key line to authorized_keys (sshd reads it at every login).
@@ -69,8 +77,11 @@ final class ScratchSSHD {
         _ = try? Self.run(Self.scripts.appendingPathComponent("stop.sh").path, [dir.path])
     }
 
-    private static func run(_ path: String, _ arguments: [String]) throws -> (Int32, String, String) {
+    private static func run(_ path: String, _ arguments: [String], environment: [String: String] = [:]) throws -> (Int32, String, String) {
         let process = Process()
+        if !environment.isEmpty {
+            process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, new in new }
+        }
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
         let out = Pipe(), err = Pipe()

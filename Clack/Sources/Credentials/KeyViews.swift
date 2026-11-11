@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import ClackSSH
 
 /// Private keys: list, generate, import, delete. A panel in the app's style: X
 /// closes, New opens the generate panel, Import the import panel; a key opens its
@@ -28,7 +29,7 @@ struct KeyListView: View {
             if keys.isEmpty {
                 if loaded {
                     EmptyCard(symbol: "key.horizontal", title: "No keys yet",
-                              message: "Make a key on this iPhone with New, or import an OpenSSH private key by pasting it. Hosts can then sign in with it instead of a password.")
+                              message: "Make a key on this iPhone with New, or import a private key (OpenSSH, or RSA in PEM form) by pasting it. Hosts can then sign in with it instead of a password.")
                 }
             } else {
                 PanelSection("Private keys") {
@@ -101,6 +102,7 @@ struct KeyListView: View {
         switch LaunchOptions.keyImport {
         case "bad": return "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3Y laptop (a public key, not the private one)"
         case "filled": return KeyImportView.sampleText
+        case "rsa": return KeyImportView.sampleRSAText
         default: return ""
         }
         #else
@@ -119,7 +121,7 @@ struct KeyListView: View {
                             .font(Typeface.mono(15, .medium, relativeTo: .body))
                             .foregroundStyle(p.text.color)
                             .lineLimit(2)
-                        KeyKindLabel(kind: key.kind)
+                        KeyKindLabel(kind: key.kind, keyType: key.keyType)
                         Text(users.isEmpty ? "Not used by any host" : "Used by " + users.joined(separator: ", "))
                             .font(.footnote)
                             .foregroundStyle(users.isEmpty ? p.textTertiary.color : p.textSecondary.color)
@@ -208,7 +210,8 @@ struct KeyListView: View {
     }
 }
 
-/// Paste an OpenSSH private key (with optional passphrase) into the Keychain.
+/// Paste a private key (OpenSSH, or RSA in PEM / PKCS#8 form; with optional
+/// passphrase) into the Keychain. A PEM key is stored as an OpenSSH key.
 struct KeyImportView: View {
     var initialText = ""
     let onImport: (StoredKeyInfo) -> Void
@@ -232,14 +235,29 @@ struct KeyImportView: View {
     -----END OPENSSH PRIVATE KEY-----
     """
 
+    /// Screenshot text: PEM armour around a placeholder, not a key.
+    static let sampleRSAText = """
+    -----BEGIN RSA PRIVATE KEY-----
+    c2FtcGxlIFJTQSBrZXkgZm9yIHNjcmVlbnNob3RzLCBub3QgYSBrZXk=
+    -----END RSA PRIVATE KEY-----
+    """
+
     private var trimmed: String { keyText.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var looksValid: Bool { CredentialStore.looksLikeOpenSSHKey(trimmed) }
+    private var looksValid: Bool { CredentialStore.looksLikePrivateKey(trimmed) }
+    private var isPEM: Bool { looksValid && SSHKeyFormat.isPEM(privateKey: trimmed) }
+    /// "RSA 3072" and so on, when the text's header reads.
+    private var keyDescription: SSHKeyFormat.KeyDescription? { looksValid ? SSHKeyFormat.describe(privateKey: trimmed) : nil }
+    /// An RSA key under 2048 bits: refused before Import is pressed.
+    private var tooShort: Int? {
+        guard let description = keyDescription, description.algorithm == "ssh-rsa", let bits = description.bits, bits < 2048 else { return nil }
+        return bits
+    }
 
     var body: some View {
         PanelScaffold(title: "Import key", closeLabel: "Cancel", close: { dismiss() }) {
             Button("Import") { Task { await save() } }
                 .buttonStyle(KeycapButtonStyle(kind: .primary, compact: true))
-                .disabled(!looksValid || saving)
+                .disabled(!looksValid || tooShort != nil || saving)
                 .padding(.trailing, Space.s)
         } content: {
             PanelSection("Private key") {
@@ -267,7 +285,8 @@ struct KeyImportView: View {
                 PanelField(label: "Passphrase", text: $passphrase,
                            placeholder: isEncrypted == false ? "Not needed for this key" : "Only if the key is encrypted",
                            secure: true, contentType: .password, field: Field.passphrase, focus: $focus,
-                           hint: "Saved with the key, so you aren't asked each time. Leave empty to be asked when connecting.",
+                           hint: isPEM ? "Needed now if the PEM key is encrypted, to convert it; not kept (the converted key is protected by the Keychain)."
+                                       : "Saved with the key, so you aren't asked each time. Leave empty to be asked when connecting.",
                            submit: .done) { focus = nil }
             }
         }
@@ -283,7 +302,7 @@ struct KeyImportView: View {
 
     /// nil when there's no key to judge.
     private var isEncrypted: Bool? {
-        looksValid ? OpenSSHKeyInfo.isEncrypted(trimmed) : nil
+        looksValid ? SSHKeyFormat.isEncrypted(privateKey: trimmed) : nil
     }
 
     private var keyWell: some View {
@@ -298,7 +317,7 @@ struct KeyImportView: View {
                 .autocorrectionDisabled()
                 .focused($focus, equals: .key)
                 .frame(minHeight: 150)
-                .accessibilityLabel("OpenSSH private key")
+                .accessibilityLabel("Private key")
             if keyText.isEmpty {
                 Text(verbatim: "-----BEGIN OPENSSH PRIVATE KEY-----\n…\n-----END OPENSSH PRIVATE KEY-----")
                     .font(Typeface.mono(12, relativeTo: .footnote))
@@ -319,14 +338,15 @@ struct KeyImportView: View {
 
     @ViewBuilder private var keyStatus: some View {
         if keyText.isEmpty {
-            SectionNote("Paste the whole private key file (id_ed25519, not the .pub). It's stored in "
+            SectionNote("Paste the whole private key file (id_ed25519 or id_rsa, not the .pub). OpenSSH keys, and RSA keys in PEM or PKCS#8 form, of 2048 bits or more. It's stored in "
                         + (CredentialStore.shared.synchronizes ? "iCloud Keychain, and syncs to your devices." : "the Keychain on this device only."))
         } else if !looksValid {
-            FieldProblem(text: "That isn't an OpenSSH private key. It should start with -----BEGIN OPENSSH PRIVATE KEY-----.")
+            FieldProblem(text: "That isn't a private key Clack can read. It should start with -----BEGIN OPENSSH PRIVATE KEY----- (or, for an RSA key, -----BEGIN RSA PRIVATE KEY-----).")
+        } else if let bits = tooShort {
+            FieldProblem(text: "This RSA key is only \(bits) bits; Clack needs at least 2048. Make a new key (Ed25519 is best).")
         } else {
             Label {
-                Text(isEncrypted == true ? "OpenSSH private key, encrypted: enter its passphrase below."
-                                         : "OpenSSH private key, not encrypted.")
+                Text(statusText)
             } icon: {
                 Image(systemName: "checkmark.circle.fill")
             }
@@ -334,6 +354,16 @@ struct KeyImportView: View {
             .foregroundStyle(p.live.color)
             .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private var statusText: String {
+        let type = keyDescription.map { $0.label + " " } ?? ""
+        if isPEM {
+            return isEncrypted == true ? "\(type)PEM key, encrypted: enter its passphrase below. It's converted to an OpenSSH key."
+                                       : "\(type)PEM key, not encrypted. It's converted to an OpenSSH key."
+        }
+        return isEncrypted == true ? "OpenSSH private key\(keyDescription.map { " (" + $0.label + ")" } ?? ""), encrypted: enter its passphrase below."
+                                   : "OpenSSH private key\(keyDescription.map { " (" + $0.label + ")" } ?? ""), not encrypted."
     }
 
     private func save() async {

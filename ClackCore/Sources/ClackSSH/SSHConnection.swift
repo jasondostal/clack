@@ -81,13 +81,13 @@ final class SSHConnection: @unchecked Sendable {
         hooks: ConnectHooks
     ) async throws -> SSHConnection {
         // Parse the key before touching the network: a bad key or passphrase is a local problem.
-        let offer: NIOSSHUserAuthenticationOffer.Offer
+        let primary: UserAuthDelegate.Primary
         switch credential {
         case .password(let password):
-            offer = .password(.init(password: password))
+            primary = .password(password)
         case .privateKey(let text, let passphrase):
             do {
-                offer = .privateKey(.init(privateKey: try PrivateKeyParser.parse(openSSH: text, passphrase: passphrase)))
+                primary = .key(try PrivateKeyParser.parse(openSSH: text, passphrase: passphrase))
             } catch let failure as PrivateKeyParser.Failure {
                 throw TransportError.authFailed(failure.message)
             }
@@ -96,14 +96,16 @@ final class SSHConnection: @unchecked Sendable {
             guard let key = handle as? SSHSigningKey else {
                 throw TransportError.authFailed("This kind of key (\(handle.algorithm)) can't be used for SSH.")
             }
-            offer = .privateKey(.init(privateKey: key.key))
+            primary = .key(key.key)
         }
 
         let failures = FirstError()
         let loop = MultiThreadedEventLoopGroup.singleton.next()
         let handshake = HandshakeState(loop: loop, timeout: hooks.handshakeTimeout)
         let hostKeyDelegate = HostKeyDelegate(known: knownHostKey, validator: validateHostKey, handshake: handshake)
-        let authDelegate = UserAuthDelegate(username: host.username, offer: offer, onAttempt: hooks.onAuthAttempt)
+        let authDelegate = UserAuthDelegate(username: host.username, primary: primary,
+                                            responder: KeyboardInteractive.responder,
+                                            onAttempt: hooks.onAuthAttempt, handshake: handshake)
         let keepalive = Keepalive(options: options, failures: failures)
         let kexInit = KexInitBox()
 
@@ -133,6 +135,7 @@ final class SSHConnection: @unchecked Sendable {
         channel.closeFuture.whenComplete { _ in
             handshake.fail(TransportError.connectFailed("The server closed the connection during the SSH handshake."))
             keepalive.stop()
+            authDelegate.cancelPendingQuestion()
         }
 
         do {
@@ -145,10 +148,18 @@ final class SSHConnection: @unchecked Sendable {
         } catch {
             channel.close(promise: nil)
             if Task.isCancelled || error is CancellationError { throw TransportError.connectFailed("Cancelled.") }
+            // The responder's own error (the user cancelled a prompt): passed through as is.
+            if let asked = authDelegate.responderFailure.value {
+                if asked is CancellationError { throw TransportError.connectFailed("Cancelled.") }
+                throw asked
+            }
             if let error = error as? TransportError { throw error }
             if let ssh = error as? NIOSSHError, ssh.type == .keyExchangeNegotiationFailure,
                let mismatch = kexInit.value?.mismatchDescription {
                 throw TransportError.connectFailed(mismatch)
+            }
+            if let ssh = error as? NIOSSHError, ssh.type == .noCommonRSASignatureAlgorithm {
+                throw TransportError.authFailed(ErrorText.noSHA2RSA)
             }
             throw TransportError.connectFailed(ErrorText.protocolFailure(error))
         }
@@ -319,61 +330,6 @@ final class HostKeyDelegate: NIOSSHClientServerAuthenticationDelegate, @unchecke
                 }
             }
         }
-    }
-}
-
-/// Offers exactly one credential. A second call means the server refused it.
-final class UserAuthDelegate: NIOSSHClientUserAuthenticationDelegate, @unchecked Sendable {
-    private let username: String
-    private let offer: NIOSSHUserAuthenticationOffer.Offer
-    private let onAttempt: (@Sendable () -> Void)?
-    private var offered = false
-
-    init(username: String, offer: NIOSSHUserAuthenticationOffer.Offer, onAttempt: (@Sendable () -> Void)?) {
-        self.username = username
-        self.offer = offer
-        self.onAttempt = onAttempt
-    }
-
-    func nextAuthenticationType(
-        availableMethods: NIOSSHAvailableUserAuthenticationMethods,
-        nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
-    ) {
-        let isPassword: Bool
-        if case .password = offer { isPassword = true } else { isPassword = false }
-        let kind = isPassword ? "password" : "publickey"
-
-        if offered {
-            let accepted = Self.describe(availableMethods)
-            let message: String
-            if isPassword {
-                message = availableMethods.contains(.password)
-                    ? "Permission denied: the server rejected the password for \(username)."
-                    : "The server does not accept password authentication (it accepts: \(accepted))."
-            } else {
-                message = availableMethods.contains(.publicKey)
-                    ? "Permission denied: the server rejected the key for \(username) (is it in authorized_keys?)."
-                    : "The server does not accept key authentication (it accepts: \(accepted))."
-            }
-            nextChallengePromise.fail(TransportError.authFailed(message))
-            return
-        }
-        guard availableMethods.contains(isPassword ? .password : .publicKey) else {
-            nextChallengePromise.fail(TransportError.authFailed("The server does not accept \(kind) authentication (it accepts: \(Self.describe(availableMethods)))."))
-            return
-        }
-        offered = true
-        onAttempt?()
-        nextChallengePromise.succeed(NIOSSHUserAuthenticationOffer(username: username, serviceName: "ssh-connection", offer: offer))
-    }
-
-    static func describe(_ methods: NIOSSHAvailableUserAuthenticationMethods) -> String {
-        var names: [String] = []
-        if methods.contains(.publicKey) { names.append("publickey") }
-        if methods.contains(.password) { names.append("password") }
-        if methods.contains(.hostBased) { names.append("hostbased") }
-        // swift-nio-ssh drops method names it cannot do, keyboard-interactive among them.
-        return names.isEmpty ? "nothing this client supports, e.g. keyboard-interactive only" : names.joined(separator: ", ")
     }
 }
 
@@ -550,6 +506,8 @@ final class SessionHandler: ChannelInboundHandler, @unchecked Sendable {
 // MARK: - Error text
 
 enum ErrorText {
+    static let noSHA2RSA = "The server only accepts SHA-1 RSA signatures (ssh-rsa), which this client never makes. Use an Ed25519 or ECDSA key, or update the server (OpenSSH 7.2 and later take rsa-sha2-256/512)."
+
     static func connect(_ error: Error, host: String, port: Int) -> String {
         let target = "\(host):\(port)"
         if let error = error as? NIOConnectionError {
@@ -567,7 +525,13 @@ enum ErrorText {
     static func protocolFailure(_ error: Error) -> String {
         if let error = error as? TransportError { return "\(error)" }
         if let ssh = error as? NIOSSHError, ssh.type == .keyExchangeNegotiationFailure {
-            return "The server and this client have no key exchange, cipher or host key type in common (this client supports ed25519 and ECDSA host keys, not RSA)."
+            return "The server and this client have no key exchange, cipher or host key type in common (this client supports ed25519, ECDSA and RSA (rsa-sha2-512/256) host keys)."
+        }
+        if let ssh = error as? NIOSSHError, ssh.type == .rsaKeyTooSmall {
+            return "The server's RSA host key is shorter than 2048 bits; this client refuses keys that weak."
+        }
+        if let ssh = error as? NIOSSHError, ssh.type == .noCommonRSASignatureAlgorithm {
+            return noSHA2RSA
         }
         return describe(error)
     }

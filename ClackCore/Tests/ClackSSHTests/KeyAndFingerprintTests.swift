@@ -80,8 +80,11 @@ final class KeyAndFingerprintTests: XCTestCase {
     }
 
     func testUnsupportedKeysFailWithClearMessages() throws {
-        let rsa = try Tools.generateKey(type: "rsa", bits: 2048)
-        assertParseFails(rsa.privateKey, passphrase: nil, containing: "RSA keys are not supported")
+        // RSA keys are supported now (RSAKeyTests); short ones are not.
+        let rsa = try Tools.generateKey(type: "rsa", bits: 1024)
+        assertParseFails(rsa.privateKey, passphrase: nil, containing: "at least 2048")
+        let dsa = try? Tools.generateKey(type: "dsa")  // OpenSSH 10 can't make DSA keys any more
+        if let dsa { assertParseFails(dsa.privateKey, passphrase: nil, containing: "Unsupported private key type ssh-dss") }
 
         assertParseFails("-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n", passphrase: nil, containing: "PEM")
         assertParseFails("hello", passphrase: nil, containing: "Not an OpenSSH private key")

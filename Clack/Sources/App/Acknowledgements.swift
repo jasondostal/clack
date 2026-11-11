@@ -50,7 +50,9 @@ enum Acknowledgements {
                         copyright: "© 2019-2026 Miguel de Icaza; © 2017-2019 The xterm.js authors; © 2014-2016 SourceLair Private Company; © 2012-2013 Christopher Jeffrey; © 2016 Ryan L McIntyre",
                         licence: .mit, licenceFile: "SwiftTerm-MIT.txt", noticeFile: nil,
                         url: "https://github.com/migueldeicaza/SwiftTerm"),
-        Acknowledgement(package: "swift-nio-ssh", name: "SwiftNIO SSH", role: "The SSH protocol",
+        // Vendored in ClackCore/Vendor/swift-nio-ssh (0.15.1 with Clack's changes, listed in
+        // its PATCHES.md), so it is not a pin in Package.resolved.
+        Acknowledgement(package: nil, name: "SwiftNIO SSH", role: "The SSH protocol (0.15.1, modified by Clack)",
                         copyright: "© Apple Inc. and the SwiftNIO project authors",
                         licence: .apache2, licenceFile: "Apache-2.0.txt", noticeFile: nil,
                         url: "https://github.com/apple/swift-nio-ssh"),
@@ -58,10 +60,18 @@ enum Acknowledgements {
                         copyright: "© Apple Inc. and the SwiftNIO project authors",
                         licence: .apache2, licenceFile: "Apache-2.0.txt", noticeFile: "SwiftNIO-NOTICE.txt",
                         url: "https://github.com/apple/swift-nio"),
-        Acknowledgement(package: "swift-crypto", name: "Swift Crypto", role: "Cryptography API (Apple CryptoKit on iOS)",
+        Acknowledgement(package: "swift-crypto", name: "Swift Crypto", role: "Cryptography API (Apple CryptoKit on iOS) and RSA",
                         copyright: "© Apple Inc. and the SwiftCrypto project authors",
                         licence: .apache2, licenceFile: "Apache-2.0.txt", noticeFile: "SwiftCrypto-NOTICE.txt",
                         url: "https://github.com/apple/swift-crypto"),
+        Acknowledgement(package: nil, name: "BoringSSL", role: "Bundled inside Swift Crypto",
+                        copyright: "© The BoringSSL Authors; © The OpenSSL Project Authors; and other contributors named in its sources",
+                        licence: .apache2, licenceFile: "Apache-2.0.txt", noticeFile: nil,
+                        url: "https://boringssl.googlesource.com/boringssl"),
+        Acknowledgement(package: "swift-asn1", name: "Swift ASN.1", role: "Reading RSA key files",
+                        copyright: "© Apple Inc. and the SwiftASN1 project authors",
+                        licence: .apache2, licenceFile: "Apache-2.0.txt", noticeFile: "SwiftASN1-NOTICE.txt",
+                        url: "https://github.com/apple/swift-asn1"),
         Acknowledgement(package: "swift-atomics", name: "Swift Atomics", role: "Used by SwiftNIO",
                         copyright: "© Apple Inc. and the Swift project authors",
                         licence: .apache2RuntimeException, licenceFile: "Apache-2.0-Swift-Runtime-Exception.txt", noticeFile: nil,
@@ -90,7 +100,6 @@ enum Acknowledgements {
         "swift-argument-parser": "SwiftTerm's command-line tools only",
         "swift-png": "SwiftTerm on Linux, Windows and WASI only",
         "h": "swift-png's dependency",
-        "swift-asn1": "swift-crypto's BoringSSL build only (not used on iOS)",
         "swift-system": "SwiftNIO's file system module, which Clack doesn't link",
     ]
 }

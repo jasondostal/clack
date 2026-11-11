@@ -16,7 +16,46 @@ import XCTest
 ///   hang           never answers or exits
 ///   signal         exit-signal TERM
 ///   shell (or a shell request): echoes input until "exit\r" or EOF
+///
+/// Sign-in follows an `AuthPolicy`: by default password ("correct horse") or the authorized
+/// key; a policy can offer keyboard-interactive rounds instead, or after the key.
 final class InProcessSSHServer: @unchecked Sendable {
+    /// One keyboard-interactive round: the questions, and the answers that pass it.
+    struct Round: Sendable {
+        var name = ""
+        var instruction = ""
+        var prompts: [(text: String, echo: Bool)]
+        var answers: [String]
+    }
+
+    struct AuthPolicy: Sendable {
+        /// What the server says it accepts (and, for password and publickey, accepts).
+        var methods: NIOSSHAvailableUserAuthenticationMethods = [.password, .publicKey]
+        /// The keyboard-interactive exchange; every round must be answered right.
+        var rounds: [Round] = []
+        /// A right key is only half: it answers partial success, then keyboard-interactive.
+        var keyThenKeyboardInteractive = false
+        /// A right password is only half, likewise.
+        var passwordThenKeyboardInteractive = false
+        /// A right key is only half, then a password (AuthenticationMethods publickey,password).
+        var keyThenPassword = false
+
+        static let `default` = AuthPolicy()
+
+        /// PAM-style: keyboard-interactive only, one "Password: " (no echo) round.
+        static func pamPassword(_ password: String) -> AuthPolicy {
+            AuthPolicy(methods: [.keyboardInteractive],
+                       rounds: [Round(prompts: [("Password: ", false)], answers: [password])])
+        }
+    }
+
+    /// What the server saw: the questions it sent and the answers it got.
+    struct Exchange: Sendable, Equatable {
+        var questions: [[String]] = []
+        var answers: [[String]] = []
+        var methods: [String] = []
+    }
+
     let port: Int
     let hostKey: NIOSSHPrivateKey
     let username = "tester"
@@ -29,14 +68,21 @@ final class InProcessSSHServer: @unchecked Sendable {
         var connections: [Channel] = []
         var keepaliveProbes = 0
         var authorizedKey: NIOSSHPublicKey?
+        var policy = AuthPolicy.default
+        var exchange = Exchange()
     }
+
+    /// Everything the clients so far were asked and answered (all connections).
+    var exchange: Exchange { state.lock.withLock { state.exchange } }
 
     var keepaliveProbes: Int { state.lock.withLock { state.keepaliveProbes } }
 
-    static func start(authorizedKey: NIOSSHPublicKey? = nil) async throws -> InProcessSSHServer {
-        let hostKey = NIOSSHPrivateKey(ed25519Key: .init())
+    static func start(authorizedKey: NIOSSHPublicKey? = nil, hostKey: NIOSSHPrivateKey? = nil,
+                      policy: AuthPolicy = .default) async throws -> InProcessSSHServer {
+        let hostKey = hostKey ?? NIOSSHPrivateKey(ed25519Key: .init())
         let state = State()
         state.authorizedKey = authorizedKey
+        state.policy = policy
         let bootstrap = ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .serverChannelOption(ChannelOptions.socket(SocketOptionLevel(SOL_SOCKET), SO_REUSEADDR), value: 1)
             .childChannelInitializer { channel in
@@ -88,22 +134,77 @@ final class InProcessSSHServer: @unchecked Sendable {
 
     // MARK: Server pieces
 
+    /// One per connection, so the keyboard-interactive round count is per connection.
     final class AuthDelegate: NIOSSHServerUserAuthenticationDelegate, @unchecked Sendable {
         let state: State
-        init(state: State) { self.state = state }
-        var supportedAuthenticationMethods: NIOSSHAvailableUserAuthenticationMethods { [.password, .publicKey] }
+        private let policy: AuthPolicy
+        private var round = 0
+        /// The first factor passed; only keyboard-interactive (or password) is left.
+        private var halfway = false
+
+        init(state: State) {
+            self.state = state
+            self.policy = state.lock.withLock { state.policy }
+        }
+
+        var supportedAuthenticationMethods: NIOSSHAvailableUserAuthenticationMethods {
+            if halfway { return policy.keyThenPassword ? [.password] : [.keyboardInteractive] }
+            return policy.methods
+        }
+
         func requestReceived(request: NIOSSHUserAuthenticationRequest, responsePromise: EventLoopPromise<NIOSSHUserAuthenticationOutcome>) {
             guard request.username == "tester" else { return responsePromise.succeed(.failure) }
+            let methods = supportedAuthenticationMethods
             switch request.request {
             case .password(let password):
-                responsePromise.succeed(password.password == "correct horse" ? .success : .failure)
+                note("password")
+                guard methods.contains(.password), password.password == (halfway ? "second" : "correct horse") else {
+                    return responsePromise.succeed(.failure)
+                }
+                if !halfway, policy.passwordThenKeyboardInteractive {
+                    halfway = true
+                    return responsePromise.succeed(.partialSuccess(remainingMethods: [.keyboardInteractive]))
+                }
+                responsePromise.succeed(.success)
             case .publicKey(let key):
+                note("publickey")
                 // swift-nio-ssh has already verified the signature at this point.
                 let authorized = state.lock.withLock { state.authorizedKey }
-                responsePromise.succeed(authorized == key.publicKey ? .success : .failure)
+                guard methods.contains(.publicKey), authorized == key.publicKey else { return responsePromise.succeed(.failure) }
+                if policy.keyThenKeyboardInteractive || policy.keyThenPassword {
+                    halfway = true
+                    return responsePromise.succeed(.partialSuccess(remainingMethods: policy.keyThenPassword ? [.password] : [.keyboardInteractive]))
+                }
+                responsePromise.succeed(.success)
+            case .keyboardInteractive:
+                note("keyboard-interactive")
+                guard methods.contains(.keyboardInteractive), !policy.rounds.isEmpty else { return responsePromise.succeed(.failure) }
+                round = 0
+                responsePromise.succeed(.keyboardInteractive(challenge(0)))
+            case .keyboardInteractiveResponse(let response):
+                state.lock.withLock { state.exchange.answers.append(response.responses) }
+                guard round < policy.rounds.count, response.responses == policy.rounds[round].answers else {
+                    round = 0
+                    return responsePromise.succeed(.failure)
+                }
+                round += 1
+                if round < policy.rounds.count { return responsePromise.succeed(.keyboardInteractive(challenge(round))) }
+                responsePromise.succeed(.success)
             default:
                 responsePromise.succeed(.failure)
             }
+        }
+
+        private func challenge(_ index: Int) -> NIOSSHKeyboardInteractiveChallenge {
+            let round = policy.rounds[index]
+            state.lock.withLock { state.exchange.questions.append(round.prompts.map(\.text)) }
+            return NIOSSHKeyboardInteractiveChallenge(
+                name: round.name, instruction: round.instruction,
+                prompts: round.prompts.map { .init(prompt: $0.text, echo: $0.echo) })
+        }
+
+        private func note(_ method: String) {
+            state.lock.withLock { state.exchange.methods.append(method) }
         }
     }
 

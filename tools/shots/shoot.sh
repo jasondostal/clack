@@ -220,3 +220,16 @@ done
 if [[ "$PALETTES" == "a b" ]]; then
     "$PYTHON" "$ROOT/tools/shots/compare.py" "$OUT" || echo "comparison sheets skipped (needs Pillow)" >&2
 fi
+
+# --- Sign-in: the server's own questions (keyboard-interactive) and RSA keys ---
+# Appended block; re-arms the status bar the cleanup above cleared.
+xcrun simctl status_bar "$DEVICE" override --time 9:41 --batteryState charged --batteryLevel 100 >/dev/null 2>&1 || true
+for P in $PALETTES; do
+    shoot auth-questions -demo YES -demoAuth questions
+    shoot auth-questions-rejected -demo YES -demoAuth questions-rejected
+    shoot keys-rsa -debugSampleHosts YES -debugSampleKeys YES -debugKeys YES
+    shoot key-detail-rsa -debugSampleHosts YES -debugSampleKeys YES -debugKeys YES -debugKeyDetail 'backup rsa 4096'
+    shoot key-import-rsa -debugSampleHosts YES -debugKeyImport rsa
+done
+xcrun simctl terminate "$DEVICE" "$BUNDLE" >/dev/null 2>&1 || true
+xcrun simctl status_bar "$DEVICE" clear >/dev/null 2>&1 || true

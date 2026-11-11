@@ -40,22 +40,24 @@ All standard, published algorithms.
 | SSH transport encryption | AES-256-GCM, AES-128-GCM (`aes256-gcm@openssh.com`, `aes128-gcm@openssh.com`) | swift-nio-ssh (open source, Apple), cipher from **Apple CryptoKit (OS)** via swift-crypto |
 | SSH key exchange | Curve25519 ECDH (`curve25519-sha256`), ECDH on NIST P-256/P-384/P-521, SHA-2 | swift-nio-ssh, primitives from **CryptoKit (OS)** |
 | SSH host and user keys (signatures) | Ed25519, ECDSA P-256/P-384/P-521 | swift-nio-ssh + **CryptoKit (OS)** |
+| RSA host and user keys (signatures) | RSA PKCS#1 v1.5 with SHA-256/SHA-512 (`rsa-sha2-256`, `rsa-sha2-512`); 2048 bits minimum; no SHA-1 | swift-crypto `_CryptoExtras`, backed by **BoringSSL (bundled in the app)** |
 | Secure Enclave keys | ECDSA P-256 in the Secure Enclave | **CryptoKit / Security framework (OS)** |
 | Key generation on the device | Ed25519 | **CryptoKit (OS)** |
 | Mosh transport | AES-128-OCB3 (RFC 7253) authenticated encryption, the mosh protocol's cipher | **Our own code** for the OCB mode (ClackCore/Sources/ClackMosh/OCB.swift); the AES block cipher is **CommonCrypto (OS)**. The session key comes from mosh-server over the SSH connection. |
 | Decrypting passphrase-protected OpenSSH key files (import only) | bcrypt_pbkdf (Blowfish-based KDF), then AES-CTR/CBC/GCM | **Our own code** for bcrypt_pbkdf and Blowfish (ClackSSH/OpenSSHKeyCipher.swift, BlowfishTables.swift), SHA-512 from CryptoKit, AES from **CommonCrypto / CryptoKit (OS)**. Decryption only. |
+| Decrypting passphrase-protected PEM RSA key files (import only) | AES-128/192/256-CBC or 3DES-CBC, key derived with MD5 (the legacy OpenSSL PEM scheme) | AES/3DES from **CommonCrypto (OS)**; MD5 from CryptoKit; the derivation loop is **our own code** (ClackSSH/RSAKeys.swift) |
 | Fingerprints, sync entry names | SHA-256 | **CryptoKit (OS)** |
 | Storage of keys/passwords | Keychain, optional iCloud Keychain | **Security framework (OS)** |
 | Compression (mosh) | zlib (not encryption) | OS libz |
 
 Notes:
-- swift-crypto on iOS re-exports Apple CryptoKit; its bundled BoringSSL copy is **not**
-  compiled into the app (checked in the build products: no CCryptoBoringSSL object).
+- swift-crypto's `Crypto` module on iOS re-exports Apple CryptoKit. Its `_CryptoExtras`
+  module, used for RSA, links the package's **BoringSSL copy into the app** (checked in
+  the build products: BoringSSL symbols are present). So the app contains BoringSSL's
+  libcrypto, although Clack only calls it for RSA.
 - No TLS/HTTPS code of our own; the app makes no HTTPS requests.
-- **Pending another lane**: RSA user keys may bring in swift-crypto's `_CryptoExtras`,
-  which on Apple platforms can pull BoringSSL into the binary. If that lands, add "RSA
-  signatures (PKCS#1 v1.5 with SHA-256/512), implemented by swift-crypto _CryptoExtras /
-  BoringSSL (bundled)" to the table, and re-check the build products. Keyboard-interactive
+- The SSH library is swift-nio-ssh 0.15.1 with Clack's changes (RSA, server-sig-algs,
+  keyboard-interactive), vendored in ClackCore/Vendor/swift-nio-ssh. Keyboard-interactive
   sign-in adds no algorithm.
 
 ## Questions App Store Connect asks (facts for each)

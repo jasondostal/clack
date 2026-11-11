@@ -22,13 +22,8 @@ CHECKLIST.md is the order to do things in.
 
 Counts are Unicode characters, measured with Python's `len()` on the file contents.
 
-## Pending another lane (RSA keys, keyboard-interactive / 2FA sign-in)
+## RSA keys and keyboard-interactive (2FA) sign-in
 
-The copy is true with or without that work. When it lands, add this paragraph to
-description.txt after the KEYS paragraph's first sentence group (about 200 characters,
-still far under 4000):
+Landed. description.txt has the sentence in its KEYS paragraph. keywords.txt is at 100
+characters; add `2fa,rsa` only by dropping a lower-value word.
 
-> RSA keys work too, and servers that ask for a one-time code or other prompts
-> (keyboard-interactive sign-in, as used for two-factor) get a prompt for each answer.
-
-and add `2fa,rsa` to keywords.txt only by dropping a lower-value word (it is at 100).
