@@ -122,6 +122,11 @@ final class TerminalSession: ObservableObject {
         predictionGate.frameRendered()
     }
 
+    /// False when there is certainly nothing to draw (cheap; checked on every frame).
+    var mayShowPrediction: Bool {
+        state == .running && predictionMode != .never && predictionGate.hasAnything
+    }
+
     /// True when everything fed has been drawn (a prediction can be drawn right away).
     var predictionSettled: Bool { predictionGate.isSettled }
 

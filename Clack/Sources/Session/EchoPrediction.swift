@@ -118,6 +118,9 @@ struct PredictionGate: Equatable {
         promote()
     }
 
+    /// False when nothing received could be drawn (all empty): no need to look at the screen.
+    var hasAnything: Bool { !current.isEmpty || pending.contains { !$0.isEmpty } }
+
     /// True when the terminal has drawn every output fed into it, so a prediction can be
     /// drawn now against what is on screen, without waiting for the terminal's next frame.
     var isSettled: Bool { fed == rendered }

@@ -61,6 +61,12 @@ final class PredictionPresenter {
     func frameDrawn() {
         guard let session, let terminalView else { return }
         session.predictionFrameRendered()
+        guard session.mayShowPrediction else {
+            // Nothing to draw: skip copying the screen on every frame of output.
+            frameScreen = nil
+            if !overlay.isHidden { needsCommit = true }
+            return
+        }
         frameScreen = terminalView.terminalContentSnapshot(region: .viewport)
         needsCommit = true
     }
@@ -77,6 +83,10 @@ final class PredictionPresenter {
 
     private func commit() {
         guard let session, let terminalView else { return hide() }
+        guard session.mayShowPrediction else {
+            frameScreen = nil
+            return hide()
+        }
         var screen = frameScreen
         frameScreen = nil
         if screen == nil {
