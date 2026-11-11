@@ -55,7 +55,7 @@ enum DebugSeeding {
         let store = CredentialStore.shared
         var keys = (try? await store.listKeys()) ?? []
         let placeholder = "-----BEGIN OPENSSH PRIVATE KEY-----\nc2FtcGxlIGtleSBmb3Igc2NyZWVuc2hvdHMsIG5vdCBhIGtleQ==\n-----END OPENSSH PRIVATE KEY-----"
-        for name in ["laptop ed25519", "work yubikey", "backup rsa 4096"] where !keys.contains(where: { $0.name == name }) {
+        for name in ["laptop ed25519", "work laptop", "backup ed25519"] where !keys.contains(where: { $0.name == name }) {
             if let key = try? await store.importKey(name: name, openSSH: placeholder, passphrase: nil) {
                 keys.append(key)
             }
