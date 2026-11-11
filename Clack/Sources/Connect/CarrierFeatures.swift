@@ -24,7 +24,10 @@ extension MoshTransport: PredictiveTransport, RoamingTransport {
 
 extension EchoPrediction {
     init(_ overlay: PredictionOverlay) {
-        self.init(cells: overlay.cells.map { Cell(row: $0.row, col: $0.col, text: $0.text, flagged: $0.flagged) },
+        self.init(cells: overlay.cells.map {
+                      Cell(row: $0.row, col: $0.col, text: $0.text, flagged: $0.flagged,
+                           styleFrom: $0.styleFrom.map { Position(row: $0.row, col: $0.col) })
+                  },
                   cursor: overlay.cursor.map { Position(row: $0.row, col: $0.col) },
                   afterOutput: overlay.afterOutput,
                   afterResizes: overlay.afterResizes)

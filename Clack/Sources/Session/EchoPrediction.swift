@@ -11,10 +11,14 @@ struct EchoPrediction: Equatable, Sendable {
         /// Zero-based on the live screen (row 0 = top visible row when not scrolled back).
         var row: Int
         var col: Int
-        /// One character, or " " for a predicted erase.
+        /// One character, or " " to paint the cell blank. May replace a character that
+        /// is on screen (text shifted by an insertion or deletion mid-line).
         var text: String
         /// Underline it: not confirmed yet, on a slow link.
         var flagged: Bool
+        /// The screen cell this character was moved from, whose colours and style it
+        /// keeps; nil for a typed character (drawn with its left neighbour's).
+        var styleFrom: Position? = nil
     }
 
     struct Position: Equatable, Sendable {
@@ -79,10 +83,13 @@ protocol RoamingTransport: TerminalTransport {
 /// Which prediction to draw, given what has been fed into and drawn by the terminal.
 ///
 /// Rules (from the predicting transport's contract):
-/// - Count the `.output` events fed into the terminal; an overlay is valid once that
-///   many have been fed *and drawn* (`afterOutput <= rendered`). Draw the newest valid
-///   one, keeping the previous one until a newer one becomes valid. Overlays and
-///   outputs arrive on separate streams, in either order.
+/// - Count the `.output` events fed into the terminal; an overlay is for the screen
+///   after exactly `afterOutput` of them, so it is drawn only while that many have been
+///   fed *and drawn* (`afterOutput == rendered`): never over a later screen, even for
+///   the moment before that screen's own overlay arrives. The newest received overlay
+///   with `afterOutput <= rendered` is current. Overlays and outputs arrive on separate
+///   streams, in either order; while an overlay is not empty, the transport publishes
+///   a new one after every output.
 /// - An overlay made before the transport took the app's latest resize is for another
 ///   screen size: draw nothing until one made after it arrives.
 /// - Nothing while scrolled back, and nothing that falls outside the screen.
@@ -127,7 +134,8 @@ struct PredictionGate: Equatable {
 
     /// What to draw now, or nil for nothing.
     func visible(scrolledBack: Bool, cols: Int, rows: Int) -> EchoPrediction? {
-        guard !scrolledBack, !current.isEmpty, current.afterResizes == resizes else { return nil }
+        guard !scrolledBack, !current.isEmpty, current.afterOutput == rendered, current.afterResizes == resizes
+        else { return nil }
         for cell in current.cells where !Self.inside(row: cell.row, col: cell.col, cols: cols, rows: rows) {
             return nil
         }
