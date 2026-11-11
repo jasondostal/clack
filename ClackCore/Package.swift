@@ -36,8 +36,9 @@ let package = Package(
                 .product(name: "Crypto", package: "swift-crypto"),
             ]
         ),
-        // AES from CommonCrypto, zlib and Network.framework from the OS.
-        .target(name: "ClackMosh", dependencies: ["ClackTransport", "ClackSSH"]),
+        // AES from CommonCrypto, zlib and Network.framework from the OS. SwiftTerm (headless)
+        // holds the client's copies of the server screen for diff bases and predictions.
+        .target(name: "ClackMosh", dependencies: ["ClackTransport", "ClackSSH", .product(name: "SwiftTerm", package: "SwiftTerm")]),
         .executableTarget(name: "clack-cli", dependencies: ["ClackSSH"]),
         .testTarget(name: "ClackTransportTests", dependencies: ["ClackTransport"]),
         .testTarget(

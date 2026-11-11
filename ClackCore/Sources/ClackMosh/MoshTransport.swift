@@ -1,5 +1,7 @@
 // A `TerminalTransport` over mosh: SSH starts mosh-server, then the session runs over
-// encrypted UDP with state synchronisation (see MoshSession.swift for the protocol).
+// encrypted UDP with state synchronisation. MoshClient (MoshClient.swift) is the whole
+// protocol engine; this file is the I/O shell around it: one serial queue, sockets,
+// a timer, a network path monitor, and the public API.
 //
 // Protocol facts relied on, beyond the other files:
 // - The server never queries the client's terminal: host diffs are pure output, so
@@ -16,33 +18,68 @@
 //   `resize`, and the first diff after a size change starts with a full clear and
 //   redraw, so the screen converges either way.
 // - The session survives network loss indefinitely (that is the point of mosh). We do
-//   not report `.closed(connectionLost)` on silence; the server's
-//   MOSH_SERVER_NETWORK_TMOUT decides when the remote side gives up.
+//   not report `.closed(connectionLost)` on silence; we report `.connectivity` and the
+//   server's MOSH_SERVER_NETWORK_TMOUT decides when the remote side gives up.
+//
+// Roaming (our design, on the facts in MoshClient.swift): an NWPathMonitor and each
+// socket's better-path handler move us to a fresh socket as soon as the path changes
+// (interface up/down, wifi <-> cellular); a failed socket is replaced with backoff;
+// otherwise mosh's blind 10 s hop rule applies, backing off while the server is silent.
+// The previous socket stays open and read for 10 s (at most 2 kept) so replies already
+// in flight to it are not lost. UDP goes to the address the SSH login reached when the
+// bootstrap could establish it, never to a re-resolved name.
 
 import Foundation
+import Network
 import ClackSSH
 import ClackTransport
+
+/// Mosh-specific connect settings.
+public struct MoshConnectOptions: Sendable {
+    /// UDP port or range for mosh-server to bind (`mosh-server -p`), e.g. to match a
+    /// firewall rule. nil = the server's default (60001...60999).
+    public var serverPorts: ClosedRange<UInt16>?
+    /// Initial prediction display mode (changeable later with `setPredictionDisplay`).
+    public var predictionDisplay: PredictionDisplay
+
+    public init(serverPorts: ClosedRange<UInt16>? = nil, predictionDisplay: PredictionDisplay = .adaptive) {
+        self.serverPorts = serverPorts
+        self.predictionDisplay = predictionDisplay
+    }
+}
 
 public final class MoshTransport: TerminalTransport, @unchecked Sendable {
     public let events: AsyncStream<TransportEvent>
     private let continuation: AsyncStream<TransportEvent>.Continuation
 
+    /// Predicted keystrokes to draw over the terminal (latest value only; starts empty).
+    /// Server truth keeps arriving unmodified on `events`; this is purely additive. With
+    /// the default `.adaptive` display, predictions show while SRTT is above 60 ms (and
+    /// until it falls to 40 ms or less) or when a prediction has been pending for 250 ms;
+    /// unconfirmed ones are flagged for underlining while SRTT is above 160 ms (until it
+    /// falls to 100 ms or less) or one has been pending for 5 s.
+    public let predictions: AsyncStream<PredictionOverlay>
+    private let overlayContinuation: AsyncStream<PredictionOverlay>.Continuation
+
     private let queue = DispatchQueue(label: "clack.mosh.transport")
     // Everything below is confined to `queue`.
-    private let session: MoshSession
+    private let core: MoshClient
     private let hostname: String
+    private let endpoint: MoshEndpoint
+    private let linkFactory: LinkFactory
     let connectInfo: MoshConnectInfo
-    private var link: UDPLink?
-    private var linkFailed = false
-    private var lastRebind: UInt64 = 0
+    private var link: DatagramLink?
+    private var linkID = 0
+    private var retired: [(id: Int, link: DatagramLink, since: UInt64)] = []
     private var timer: DispatchSourceTimer?
+    private var pathMonitor: NWPathMonitor?
+    private var pathSignature: String?
     private var finished = false
-    private var userClosed = false
-    private var remoteEnded = false
     private var closeWaiters: [CheckedContinuation<Void, Never>] = []
     private var contactWaiter: CheckedContinuation<Void, Error>?
-    private(set) var rebindCount = 0
-    private(set) var remoteSize: (cols: Int, rows: Int)?
+
+    static let keepRetiredLinks: UInt64 = 10_000
+    static let maxRetiredLinks = 2
 
     static func now() -> UInt64 { DispatchTime.now().uptimeNanoseconds / 1_000_000 }
 
@@ -54,18 +91,26 @@ public final class MoshTransport: TerminalTransport, @unchecked Sendable {
         credential: Credential,
         size: TerminalSize,
         knownHostKey: HostKey?,
-        validateHostKey: @escaping HostKeyValidator
+        validateHostKey: @escaping HostKeyValidator,
+        options: MoshConnectOptions = MoshConnectOptions()
     ) async throws -> MoshTransport {
-        try await connect(host: host, credential: credential, size: size, knownHostKey: knownHostKey,
-                          validateHostKey: validateHostKey, options: ConnectOptions())
+        var seams = ConnectOptions()
+        seams.server.udpPorts = options.serverPorts
+        seams.predictionDisplay = options.predictionDisplay
+        return try await connect(host: host, credential: credential, size: size, knownHostKey: knownHostKey,
+                                 validateHostKey: validateHostKey, options: seams)
     }
 
     /// Test seams. Not part of the public surface.
-    struct ConnectOptions: Sendable {
+    struct ConnectOptions: @unchecked Sendable {
         var server = MoshServerOptions.default
         /// How long to wait for the first authentic UDP reply before giving up.
         var udpResponseTimeout: Double = 15
         var onBootstrap: (@Sendable (MoshConnectInfo) -> Void)?
+        var linkFactory: LinkFactory = UDPLink.factory
+        var holdOlderStates = true
+        var predictionDisplay = PredictionDisplay.adaptive
+        var launcher: MoshServerLauncher = MoshBootstrap.launcher
     }
 
     static func connect(
@@ -74,161 +119,217 @@ public final class MoshTransport: TerminalTransport, @unchecked Sendable {
     ) async throws -> MoshTransport {
         let info = try await MoshBootstrap.run(
             host: host, credential: credential, size: size, knownHostKey: knownHostKey,
-            validateHostKey: validateHostKey, options: options.server
+            validateHostKey: validateHostKey, options: options.server, launcher: options.launcher
         )
         options.onBootstrap?(info)
         guard let key = MoshKey(printable: info.key) else {
             throw TransportError.connectFailed("mosh-server printed an unusable key.")
         }
-        let transport = try MoshTransport(hostname: host.hostname, info: info, key: key, size: size)
+        let endpoint = MoshEndpoint(host: info.peerAddress ?? host.hostname, port: info.port)
+        let transport = try MoshTransport(hostname: host.hostname, endpoint: endpoint, info: info, key: key,
+                                          size: size, options: options)
         do {
             try await transport.waitForContact(timeout: options.udpResponseTimeout)
         } catch {
             await transport.abort()
             throw TransportError.connectFailed(
-                "mosh-server started but never answered on UDP port \(info.port) of \(host.hostname). Is UDP to that port allowed through the firewall?"
+                "mosh-server started but never answered on UDP port \(info.port) of \(endpoint.host). Is UDP to that port allowed through the firewall?"
             )
         }
         return transport
     }
 
-    private init(hostname: String, info: MoshConnectInfo, key: MoshKey, size: TerminalSize) throws {
+    private init(hostname: String, endpoint: MoshEndpoint, info: MoshConnectInfo, key: MoshKey, size: TerminalSize,
+                 options: ConnectOptions) throws {
         (events, continuation) = AsyncStream.makeStream(of: TransportEvent.self, bufferingPolicy: .unbounded)
+        (predictions, overlayContinuation) = AsyncStream.makeStream(of: PredictionOverlay.self, bufferingPolicy: .bufferingNewest(1))
+        overlayContinuation.yield(.empty)
         self.hostname = hostname
+        self.endpoint = endpoint
         self.connectInfo = info
-        session = try MoshSession(key: key, now: Self.now())
-        // Application cursor keys, as the reference client sets on its own terminal.
-        continuation.yield(.output(Data("\u{1b}[?1h".utf8)))
+        self.linkFactory = options.linkFactory
+        core = try MoshClient(key: key, size: size, now: Self.now(), holdOlderStates: options.holdOlderStates)
+        core.session.datagramBudget = endpoint.datagramBudget
+        core.predictionDisplay = options.predictionDisplay
         queue.async { [self] in
-            session.queueResize(cols: max(size.cols, 1), rows: max(size.rows, 1))
-            link = makeLink()
+            openLink()
             let timer = DispatchSource.makeTimerSource(queue: queue)
             timer.setEventHandler { [weak self] in self?.service() }
             timer.resume()
             self.timer = timer
-            service()
+            startPathMonitor()
+            perform(core.start(now: Self.now()))
         }
     }
 
     deinit {
         timer?.cancel()
-        link?.cancel()
+        pathMonitor?.cancel()
+        // Dropped without close(): tell the server to shut down (fire and forget) so it
+        // does not linger until its network timeout. Nothing else can be on the queue
+        // now: every callback holds us weakly.
+        if !finished {
+            let datagrams = core.abandon(now: Self.now())
+            if let link {
+                for (i, datagram) in datagrams.enumerated() {
+                    let last = i == datagrams.count - 1
+                    link.send(datagram) { if last { link.cancel() } }
+                }
+                if datagrams.isEmpty { link.cancel() }
+            }
+            continuation.yield(.closed(nil))
+            continuation.finish()
+            overlayContinuation.finish()
+        } else {
+            link?.cancel()
+        }
+        retired.forEach { $0.link.cancel() }
     }
 
     // MARK: TerminalTransport
 
     public func send(_ bytes: Data) async throws {
         try await onQueueThrowing { [self] in
-            guard !finished, !userClosed else { throw TransportError.closed }
-            if bytes.isEmpty { return }
-            session.queueKeystrokes(bytes)
-            service()
+            guard !finished, !core.closing else { throw TransportError.closed }
+            perform(core.userInput(bytes, now: Self.now()))
         }
     }
 
     public func resize(_ size: TerminalSize) async throws {
         try await onQueueThrowing { [self] in
-            guard !finished, !userClosed else { throw TransportError.closed }
-            session.queueResize(cols: max(size.cols, 1), rows: max(size.rows, 1))
-            service()
+            guard !finished, !core.closing else { throw TransportError.closed }
+            perform(core.userResize(size, now: Self.now()))
         }
     }
 
-    /// Asks the server to shut down (which ends the remote shell) and waits for its ack,
-    /// or for the shutdown to time out (16 tries / 10 s).
+    /// Asks the server to shut down (which ends the remote shell) and waits for its ack.
+    /// Bounded: returns at once if the server has not been heard for 6.5 s (one shutdown
+    /// datagram is sent, unacknowledged), otherwise after the ack, mosh's 16 tries, or
+    /// 4 x RTO clamped to 1...4 s, whichever comes first.
     public func close() async {
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
             queue.async { [self] in
                 if finished { c.resume(); return }
                 closeWaiters.append(c)
-                guard !userClosed else { return }
-                userClosed = true
-                if !session.heardFromServer {
-                    finish(nil)
-                } else {
-                    session.startShutdown(now: Self.now())
-                    service()
-                }
+                perform(core.close(now: Self.now()))
             }
+        }
+    }
+
+    // MARK: Mosh-specific API
+
+    public func setPredictionDisplay(_ mode: PredictionDisplay) async {
+        await onQueue { [self] in
+            core.predictionDisplay = mode
+            if !finished { perform(core.service(now: Self.now())) }
+        }
+    }
+
+    /// Moves to a fresh UDP socket now, e.g. when the app returns to the foreground and
+    /// the network may have changed underneath it. Harmless if nothing changed.
+    public func roam() async {
+        await onQueue { [self] in
+            if !finished { perform(core.networkPathChanged(now: Self.now())) }
         }
     }
 
     // MARK: Engine
 
-    private func makeLink() -> UDPLink {
-        UDPLink(host: hostname, port: connectInfo.port, queue: queue,
-                onDatagram: { [weak self] data in self?.received(data) },
-                onFailure: { [weak self] _ in
-                    self?.linkFailed = true
-                    self?.service()
-                })
-    }
-
-    private func received(_ datagram: Data) {
+    private func perform(_ effects: MoshEffects) {
         guard !finished else { return }
-        let output = session.receive(datagram, now: Self.now())
-        if session.heardFromServer, let waiter = contactWaiter {
+        if effects.roam { openLink() }
+        for bytes in effects.output { continuation.yield(.output(bytes)) }
+        for change in effects.connectivity { continuation.yield(.connectivity(change)) }
+        if let overlay = effects.overlay { overlayContinuation.yield(overlay) }
+        if effects.finished {
+            // Let the final datagrams (an ack of the server's shutdown, or our own) leave
+            // before the socket goes away.
+            let finalLink = link
+            link = nil
+            for (i, datagram) in effects.datagrams.enumerated() {
+                let last = i == effects.datagrams.count - 1
+                finalLink?.send(datagram) { if last { finalLink?.cancel() } }
+            }
+            if effects.datagrams.isEmpty { finalLink?.cancel() }
+            finish(nil)
+            return
+        }
+        for datagram in effects.datagrams { link?.send(datagram, completion: nil) }
+        if contactWaiter != nil, core.session.heardFromServer, let waiter = contactWaiter {
             contactWaiter = nil
             waiter.resume()
         }
-        for instruction in output.host {
-            switch instruction {
-            case .hostBytes(let bytes):
-                if !bytes.isEmpty { continuation.yield(.output(bytes)) }
-            case .resize(let width, let height):
-                remoteSize = (Int(width), Int(height))
-            case .echoAck:
-                break
-            }
-        }
-        if output.remoteShutdown { remoteEnded = true }
-        service()
+        schedule()
     }
 
     private func service() {
         guard !finished else { return }
         let now = Self.now()
-        let datagrams = session.tick(now: now)
-        let endingAfterThis = remoteEnded && session.ackedServerShutdown
-        for (i, datagram) in datagrams.enumerated() {
-            if endingAfterThis && i == datagrams.count - 1 {
-                // Let the final ack leave before the socket goes away.
-                link?.send(datagram) { [weak self] in self?.finish(nil) }
-            } else {
-                link?.send(datagram)
-            }
+        while let oldest = retired.first, now - oldest.since > Self.keepRetiredLinks {
+            oldest.link.cancel()
+            retired.removeFirst()
         }
-        if endingAfterThis {
-            if datagrams.isEmpty { finish(nil) }
-            return
-        }
-        if userClosed && (session.shutdownAcknowledged || session.shutdownTimedOut(now: now)) {
-            finish(nil)
-            return
-        }
-        if !userClosed && (session.shouldHopPort(now: now) || (linkFailed && now - lastRebind > 1000)) {
-            rebind(now: now)
-        }
-        let wait = min(session.waitTime(now: now), 1000)
+        perform(core.service(now: now))
+    }
+
+    private func schedule() {
+        let wait = min(core.waitTime(now: Self.now()), 1000)
         timer?.schedule(deadline: .now() + .milliseconds(Int(max(wait, 1))), leeway: .milliseconds(1))
     }
 
-    private func rebind(now: UInt64) {
-        link?.cancel()
-        link = makeLink()
-        linkFailed = false
-        lastRebind = now
-        rebindCount += 1
-        session.notePortHop(now: now)
+    private func openLink() {
+        if let old = link {
+            retired.append((linkID, old, Self.now()))
+            while retired.count > Self.maxRetiredLinks { retired.removeFirst().link.cancel() }
+        }
+        linkID += 1
+        let id = linkID
+        let events = LinkEvents(
+            datagram: { [weak self] data in self?.received(data) },
+            failed: { [weak self] in
+                guard let self, !self.finished, id == self.linkID else { return }
+                self.perform(self.core.linkFailed(now: Self.now()))
+            },
+            betterPath: { [weak self] in
+                guard let self, !self.finished, id == self.linkID else { return }
+                self.perform(self.core.networkPathChanged(now: Self.now()))
+            },
+            tooBig: { [weak self] in self?.core.datagramTooBig() }
+        )
+        link = linkFactory(endpoint, queue, events)
+    }
+
+    private func received(_ datagram: Data) {
+        guard !finished else { return }
+        perform(core.receive(datagram, now: Self.now()))
+    }
+
+    private func startPathMonitor() {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in self?.pathUpdated(path) }
+        monitor.start(queue: queue)
+        pathMonitor = monitor
+    }
+
+    private func pathUpdated(_ path: NWPath) {
+        let signature = "\(path.status)|" + path.availableInterfaces.map { "\($0.name)/\($0.type)" }.joined(separator: ",")
+        defer { pathSignature = signature }
+        guard let previous = pathSignature, previous != signature, path.status == .satisfied, !finished else { return }
+        perform(core.networkPathChanged(now: Self.now()))
     }
 
     private func finish(_ error: Error?) {
         guard !finished else { return }
         finished = true
         timer?.cancel()
+        pathMonitor?.cancel()
         link?.cancel()
+        link = nil
+        retired.forEach { $0.link.cancel() }
+        retired.removeAll()
         continuation.yield(.closed(error))
         continuation.finish()
+        overlayContinuation.finish()
         let waiters = closeWaiters
         closeWaiters.removeAll()
         waiters.forEach { $0.resume() }
@@ -241,7 +342,7 @@ public final class MoshTransport: TerminalTransport, @unchecked Sendable {
     private func waitForContact(timeout: Double) async throws {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
             queue.async { [self] in
-                if session.heardFromServer { c.resume(); return }
+                if core.session.heardFromServer { c.resume(); return }
                 if finished { c.resume(throwing: TransportError.closed); return }
                 contactWaiter = c
                 queue.asyncAfter(deadline: .now() + timeout) { [self] in
@@ -271,9 +372,12 @@ public final class MoshTransport: TerminalTransport, @unchecked Sendable {
 
     // MARK: Test seams
 
-    /// Roaming: drop the current UDP socket and continue from a new one (new local port).
-    func rebindForTesting() async {
-        await onQueue { [self] in rebind(now: Self.now()); service() }
+    /// Roaming: continue from a new socket (new local port) now.
+    func rebindForTesting() async { await roam() }
+
+    /// As if NWPathMonitor reported a different, satisfied path.
+    func simulatePathChangeForTesting() async {
+        await onQueue { [self] in if !finished { perform(core.networkPathChanged(now: Self.now())) } }
     }
 
     /// Runs `body` on the transport's queue (to read queue-confined state).
@@ -281,15 +385,21 @@ public final class MoshTransport: TerminalTransport, @unchecked Sendable {
         await onQueue { [self] in body(self) }
     }
 
+    var client: MoshClient { core }
+    var remoteSize: (cols: Int, rows: Int)? { core.remoteSize }
+    var rebindCount: Int { core.stats.roams }
+    var retiredLinkCount: Int { retired.count }
+    var peerEndpoint: MoshEndpoint { endpoint }
+
     var localPort: UInt16? {
         get async { await onQueue { [self] in link?.localPort } }
     }
 
     var sessionStats: MoshSession.Stats {
-        get async { await onQueue { [self] in session.stats } }
+        get async { await onQueue { [self] in core.session.stats } }
     }
 
     var currentSRTT: Double {
-        get async { await onQueue { [self] in session.srtt } }
+        get async { await onQueue { [self] in core.session.srtt } }
     }
 }
