@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Clack's privacy manifest. No tracking, nothing collected: there is no server of
+  ours, no account, no analytics. Hosts, settings, known hosts and snippets sync
+  through the user's own iCloud (key-value store), keys and passwords optionally
+  through the user's own iCloud Keychain; none of it reaches the developer.
+
+  Required-reason APIs, found by grepping Clack/Sources, ClackCore/Sources and the
+  statically linked packages (docs/store/app-privacy.md has the details):
+  - UserDefaults: app settings and launch arguments (CA92.1, this app only).
+  - System boot time: ProcessInfo.systemUptime as the terminal session's clock for
+    measuring intervals (35F9.1).
+  - File timestamp: SwiftTerm calls fstat on files inside the app's sandbox, and the
+    Files browser reads the size of a local file the user picked to upload
+    (C617.1 app container, 3B52.1 files the user chose in the document picker).
+  swift-nio (NIOPosix) and swift-crypto ship their own manifests in their bundles.
+-->
+<plist version="1.0">
+<dict>
+	<key>NSPrivacyTracking</key>
+	<false/>
+	<key>NSPrivacyTrackingDomains</key>
+	<array/>
+	<key>NSPrivacyCollectedDataTypes</key>
+	<array/>
+	<key>NSPrivacyAccessedAPITypes</key>
+	<array>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>CA92.1</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategorySystemBootTime</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>35F9.1</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>C617.1</string>
+				<string>3B52.1</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>
