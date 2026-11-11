@@ -110,6 +110,8 @@ import Foundation
 ///                                 as on going to the background, then exit(0), as if
 ///                                 iOS had ended the app there
 ///
+/// Snippets' own debug arguments are in SnippetLaunchOptions.swift.
+///
 /// Debug builds also take Darwin notifications (simctl spawn <sim> notifyutil -p <name>):
 ///     dev.ducktyping.clack.debug.suspend       suspend every mosh session (stays open)
 ///     dev.ducktyping.clack.debug.resume        resume them, as on returning to the foreground

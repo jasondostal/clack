@@ -28,6 +28,7 @@ struct HostListView: View {
         case quickConnect(prefill: String)
         case keys
         case knownHosts
+        case snippets
         case settings
         /// The file browser for a saved host, or the demo tree.
         case files(FilesTarget)
@@ -40,6 +41,7 @@ struct HostListView: View {
             case .quickConnect: return "quick"
             case .keys: return "keys"
             case .knownHosts: return "known"
+            case .snippets: return "snippets"
             case .settings: return "settings"
             case .files(.host(let host)): return "files-" + host.id.uuidString
             case .files(.demo): return "files-demo"
@@ -81,6 +83,7 @@ struct HostListView: View {
                     QuickConnectView(initialText: prefill) { pendingSession = .quick($0) }
                 case .keys: KeyListView()
                 case .knownHosts: KnownHostsView()
+                case .snippets: SnippetListView()
                 case .settings: SettingsView()
                 case .files(let target): FileBrowserView(target: target)
                 }
@@ -125,6 +128,7 @@ struct HostListView: View {
                 Divider()
                 Button { panel = .keys } label: { Label("Keys", systemImage: "key") }
                 Button { panel = .knownHosts } label: { Label("Known hosts", systemImage: "checkmark.shield") }
+                Button { panel = .snippets } label: { Label("Snippets", systemImage: SnippetsKey.symbol) }
                 Button { panel = .settings } label: { Label("Settings", systemImage: "gearshape") }
                 if hosts.hosts.count > 1 {
                     Divider()
@@ -137,7 +141,7 @@ struct HostListView: View {
             }
             .buttonStyle(IconButtonStyle())
             .accessibilityLabel("More")
-            .accessibilityHint("Quick connect, demo session, keys, known hosts, settings and reordering")
+            .accessibilityHint("Quick connect, demo session, keys, known hosts, snippets, settings and reordering")
             Button { panel = .newHost } label: { Image(systemName: "plus") }
                 .buttonStyle(IconButtonStyle(prominent: true))
                 .accessibilityLabel("Add host")

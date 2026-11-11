@@ -20,6 +20,7 @@ struct TerminalScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.palette) private var p
     @StateObject private var controls = TerminalControls()
+    @StateObject private var snippetPicker = SnippetPicker()
     /// Paste or link waiting for an answer.
     @State private var confirmation: ConfirmationRequest?
 
@@ -70,6 +71,7 @@ struct TerminalScreen: View {
         .persistentSystemOverlays(.hidden)
         .animation(Motion.animation(reduceMotion: reduceMotion), value: session.state)
         .confirmationPanel($confirmation)
+        .snippetPanel(snippetPicker, controls: controls, session: session)
         .onReceive(controls.$pendingPaste) { text in
             guard let text else { return }
             confirmation = pasteConfirmation(text)
@@ -171,23 +173,36 @@ struct TerminalScreen: View {
 
     /// Paste from the clipboard (the system paste control: no "allow paste?" prompt).
     /// Several lines ask first.
-    @ViewBuilder private var pasteButton: some View {
+    @ViewBuilder private func pasteButton(width: CGFloat = 40) -> some View {
         if session.state == .running {
             PasteKey(controls: controls, palette: p)
-                .frame(width: 32, height: 32)
+                .frame(width: min(32, width - 2), height: 32)
                 .accessibilityLabel("Paste")
-            .frame(width: 40, height: 40)
+            .frame(width: width, height: 40)
         }
     }
 
+    /// Opens the snippets panel (Snippets/SnippetPicker.swift).
+    private func snippetsKey(width: CGFloat = 40) -> some View {
+        SnippetsKey(picker: snippetPicker, visible: session.state == .running, width: width)
+    }
+
+    /// The width each key in the right ear gets: 40 pt, less when they wouldn't fit.
+    private func earKeyWidth(earWidth: CGFloat) -> CGFloat {
+        let count = (session.state == .running ? 2 : 0) + (!hideKeyInRow && wantsKeyboard ? 1 : 0)
+            + (session.offersPredictions ? 1 : 0)
+        guard count > 0 else { return 40 }
+        return min(40, ((earWidth - Space.xs) / CGFloat(count)).rounded(.down))
+    }
+
     /// Shows or hides the keyboard (when the key row has no hide key).
-    @ViewBuilder private var keyboardButton: some View {
+    @ViewBuilder private func keyboardButton(width: CGFloat = 40) -> some View {
         if !hideKeyInRow && wantsKeyboard {
             Button { controls.toggleKeyboard() } label: {
                 Image(systemName: controls.keyboardShown ? "keyboard.chevron.compact.down" : "keyboard")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(p.textSecondary.color)
-                    .frame(width: 40, height: 40)
+                    .frame(width: width, height: 40)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel(controls.keyboardShown ? "Hide keyboard" : "Show keyboard")
@@ -204,7 +219,7 @@ struct TerminalScreen: View {
     /// running session at once. Only when its transport offers predictions. The bolt
     /// shows what it is doing: struck through (off), outline (armed, nothing to
     /// predict), filled on a lit cap (predicted typing on screen now or just now).
-    @ViewBuilder private var predictionMenu: some View {
+    @ViewBuilder private func predictionMenu(width: CGFloat = 40) -> some View {
         if session.offersPredictions {
             Menu {
                 Picker(selection: Binding(
@@ -225,7 +240,7 @@ struct TerminalScreen: View {
                 Text("Now: " + session.predictionActivity.spoken)
             } label: {
                 PredictionGlyph(state: session.predictionActivity)
-                    .frame(width: 40, height: 40)
+                    .frame(width: width, height: 40)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Predictive echo, " + session.predictionMode.title)
@@ -241,9 +256,10 @@ struct TerminalScreen: View {
             titleText
             carrierBadge
             Spacer(minLength: 0)
-            pasteButton
-            keyboardButton
-            predictionMenu
+            snippetsKey()
+            pasteButton()
+            keyboardButton()
+            predictionMenu()
         }
         .padding(.horizontal, 4)
         .frame(height: 32)
@@ -259,6 +275,7 @@ struct TerminalScreen: View {
         let earWidth = max(60, (width - 126) / 2 - 10)
         // The screen's corner radius eats into the ears near the edge.
         let edge: CGFloat = 14
+        let key = earKeyWidth(earWidth: earWidth - edge)
         return HStack(spacing: 0) {
             // With the keyboard key up here, the right ear holds three keys, so the
             // title moves left in place of the carrier badge (the bolt, the cards and
@@ -278,9 +295,10 @@ struct TerminalScreen: View {
             HStack(spacing: 0) {
                 if hideKeyInRow { titleText }
                 Spacer(minLength: 0)
-                pasteButton
-                keyboardButton
-                predictionMenu
+                snippetsKey(width: key)
+                pasteButton(width: key)
+                keyboardButton(width: key)
+                predictionMenu(width: key)
             }
             .padding(.leading, Space.xs)
             .frame(width: earWidth - edge, alignment: .leading)
