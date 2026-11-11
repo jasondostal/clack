@@ -497,6 +497,9 @@ private struct SessionContent: View {
 
     /// Files, open over the terminal (which keeps running underneath).
     @State private var filesPanel: SessionFilesPanel?
+    /// The port forwards panel, open over the terminal.
+    @State private var forwardsHost: HostProfile?
+    @ObservedObject private var forwardsRegistry = ForwardsRegistry.shared
     @State private var debugFilesClosed = false
     @StateObject private var menu = SessionMenu()
     @State private var confirmation: ConfirmationRequest?
@@ -511,6 +514,15 @@ private struct SessionContent: View {
     }
 
     private var target: SessionTarget { controller.target }
+
+    /// Offered while this session's host has forwards running.
+    private var openForwards: (() -> Void)? {
+        guard let host = target.login?.host, forwardsRegistry.session(for: host.id) != nil else { return nil }
+        return {
+            menu.close(keyboardBack: false)
+            forwardsHost = host
+        }
+    }
 
     private func openFiles() {
         menu.close(keyboardBack: false)
@@ -557,12 +569,17 @@ private struct SessionContent: View {
             .overlay {
                 SessionMenuOverlay(menu: menu, manager: manager, current: controller,
                                    files: SessionFiles.isOffered(state: session.state) ? openFiles : nil,
-                                   end: requestEnd)
+                                   forwards: openForwards, end: requestEnd)
             }
             .confirmationPanel($confirmation)
             #if DEBUG
             .task { await applyDebugMenu() }
             #endif
+            .sheet(item: $forwardsHost, onDismiss: keyboardBackAfterFiles) { host in
+                ForwardsPanelView(host: host)
+                    .environment(\.palette, p)
+                    .presentationBackground(p.canvas.color)
+            }
             .sheet(item: $filesPanel, onDismiss: keyboardBackAfterFiles) { panel in
                 FileBrowserView(target: panel.target, handoff: panel.handoff)
                     .environment(\.palette, p)

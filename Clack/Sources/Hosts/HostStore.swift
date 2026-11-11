@@ -80,12 +80,24 @@ final class HostStore: ObservableObject {
         try commit(edited: [host.id])
     }
 
+    /// Deletes a host. Hosts that connected through it as their jump host connect
+    /// directly from now on (their reference is cleared, an edit that syncs).
     func delete(id: UUID) throws {
         guard hosts.contains(where: { $0.id == id }) else { return }
         hosts.removeAll { $0.id == id }
+        var cleared: Set<UUID> = []
+        for index in hosts.indices where hosts[index].jumpHostID == id {
+            hosts[index].jumpHostID = nil
+            cleared.insert(hosts[index].id)
+        }
         meta[id] = nil
         tombstones[id] = clock.tick()
-        try commit(edited: [], also: [id])
+        try commit(edited: cleared, also: [id])
+    }
+
+    /// The hosts that connect through `id` as their jump host.
+    func hostsJumping(through id: UUID) -> [HostProfile] {
+        hosts.filter { $0.jumpHostID == id }
     }
 
     func move(fromOffsets source: IndexSet, toOffset destination: Int) throws {
@@ -203,10 +215,21 @@ final class HostStore: ObservableObject {
     }
 
     /// Version 1 had only `hosts`; version 2 adds the sync bookkeeping, keyed by host id.
+    /// (Jump hosts and forwards live in the host records themselves; old files decode
+    /// without them.)
     private struct StoredHosts: Codable {
         var version: Int
         var hosts: [HostProfile]
         var meta: [String: Meta]?
         var tombstones: [String: Date]?
+    }
+}
+
+extension HostProfile {
+    /// This host with other forwards (the editor's unsaved ones, for the live panel).
+    func with(forwards: [PortForward]) -> HostProfile {
+        var copy = self
+        copy.forwards = forwards
+        return copy
     }
 }

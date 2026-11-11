@@ -36,6 +36,8 @@ struct HostListView: View {
         case settings
         /// The file browser for a saved host, or the demo tree.
         case files(FilesTarget)
+        /// A host's port forwards (live state while a session to it is up).
+        case forwards(HostProfile)
 
         var id: String {
             switch self {
@@ -49,6 +51,7 @@ struct HostListView: View {
             case .settings: return "settings"
             case .files(.host(let host)): return "files-" + host.id.uuidString
             case .files(.demo): return "files-demo"
+            case .forwards(let host): return "forwards-" + host.id.uuidString
             }
         }
     }
@@ -91,12 +94,16 @@ struct HostListView: View {
                 case .snippets: SnippetListView()
                 case .settings: SettingsView()
                 case .files(let target): FileBrowserView(target: target)
+                case .forwards(let host): ForwardsPanelView(host: host, session: Self.debugForwardSession(for: host))
                 }
             }
             .environment(\.palette, p)
             .presentationBackground(p.canvas.color)
         }
         .confirmationPanel($confirmation)
+        #if DEBUG
+        .overlay { JumpPromptPreview() }
+        #endif
         .alert(errorTitle, isPresented: Binding(get: { errorMessage != nil },
                                                 set: { if !$0 { errorMessage = nil; errorTitle = "Couldn't save" } })) {
             Button("OK", role: .cancel) {}
@@ -224,13 +231,15 @@ struct HostListView: View {
                 HostCard(host: host, lastConnected: activity.lastConnected(host.id),
                          reordering: reordering,
                          openSession: open.map(sessions.summary),
+                         jumpNote: JumpRouteText.cardNote(for: host, lookup: { hosts.host(id: $0) }),
                          connect: { openSession(.host(host)) },
                          edit: { panel = .editHost(host) },
                          duplicate: { duplicate(host) },
                          delete: { confirmDelete(host) },
                          files: { panel = .files(.host(host)) },
                          newSession: open == nil ? nil : { openNewSession(.host(host)) },
-                         endSession: open.map { controller in { confirmEnd(controller) } })
+                         endSession: open.map { controller in { confirmEnd(controller) } },
+                         forwards: host.forwards.isEmpty ? nil : { panel = .forwards(host) })
                     .padding(.horizontal, Space.gutter)
                     .padding(.vertical, Space.xs + 1)
                     .listRowInsets(EdgeInsets())
@@ -258,6 +267,10 @@ struct HostListView: View {
             if let name = LaunchOptions.deleteHost {
                 try? await Task.sleep(nanoseconds: 800_000_000)
                 if let host = hosts.host(matching: name) { confirmDelete(host) }
+            }
+            if let name = LaunchOptions.forwardsPanel {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                if let host = hosts.host(matching: name) { panel = .forwards(host) }
             }
         }
         #endif
@@ -347,9 +360,12 @@ struct HostListView: View {
 
     private func confirmDelete(_ host: HostProfile) {
         let title = host.name.isEmpty ? host.hostname : host.name
+        let riders = hosts.hostsJumping(through: host.id).map(\.displayName)
+        let message = riders.isEmpty ? "Its saved password is deleted too. Imported keys stay in Keys."
+            : "It's the jump host for \(Self.list(riders)): they'll connect directly until you pick another under Connect through. Its saved password is deleted too. Imported keys stay in Keys."
         confirmation = ConfirmationRequest(
             title: "Delete \(title)?",
-            message: "Its saved password is deleted too. Imported keys stay in Keys.",
+            message: message,
             detail: [HostKeyTrust.endpoint(hostname: host.hostname, port: host.port, username: host.username)],
             confirmTitle: "Delete host", confirmSymbol: "trash", destructive: true,
             confirm: { delete(host) })
@@ -387,6 +403,23 @@ struct HostListView: View {
         }
     }
 
+    /// "a", "a and b", "a, b and c".
+    static func list(_ names: [String]) -> String {
+        guard names.count > 1 else { return names.first ?? "" }
+        return names.dropLast().joined(separator: ", ") + " and " + names.last!
+    }
+
+    /// Debug: -debugForwardsDemo YES shows a made-up live session in the forwards panel
+    /// (screenshots without a server). nil otherwise: the panel looks up a real one.
+    static func debugForwardSession(for host: HostProfile) -> ForwardSession? {
+        #if DEBUG
+        guard LaunchOptions.forwardsDemo else { return nil }
+        return ForwardsDemo.session(for: host)
+        #else
+        return nil
+        #endif
+    }
+
     /// "nas copy", then "nas copy 2", …
     static func copyName(for name: String, taken: Set<String>) -> String {
         let base = name + " copy"
@@ -413,6 +446,8 @@ struct HostCard: View {
     var reordering = false
     /// The host's open session, if it has one: the card says so, and a tap returns to it.
     var openSession: OpenSessionSummary? = nil
+    /// "via bastion" under the address, for a host reached through a jump host.
+    var jumpNote: String? = nil
     let connect: () -> Void
     let edit: () -> Void
     let duplicate: () -> Void
@@ -423,6 +458,8 @@ struct HostCard: View {
     var newSession: (() -> Void)? = nil
     /// Ends its open session.
     var endSession: (() -> Void)? = nil
+    /// Opens the host's port forwards panel. nil: no item (the host has none).
+    var forwards: (() -> Void)? = nil
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.palette) private var p
@@ -470,6 +507,7 @@ struct HostCard: View {
     private var accessibilityText: String {
         var parts = [title, "over " + host.carrier.rawValue, endpoint]
         if let openSession { parts.append("session open, " + openSession.status.lowercased()) }
+        if let jumpNote { parts.append(jumpNote) }
         if let command = host.startupCommand { parts.append("runs " + command) }
         parts.append(LastConnectedText.describe(lastConnected).lowercased())
         return parts.joined(separator: ", ")
@@ -494,6 +532,9 @@ struct HostCard: View {
         }
         if let files {
             Button(action: files) { Label("Files", systemImage: "folder") }
+        }
+        if let forwards {
+            Button(action: forwards) { Label("Port forwards", systemImage: "arrow.left.arrow.right") }
         }
         Button(action: edit) { Label("Edit", systemImage: "pencil") }
         Button(action: duplicate) { Label("Duplicate", systemImage: "plus.square.on.square") }
@@ -537,6 +578,14 @@ struct HostCard: View {
                 .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                 .truncationMode(.middle)
                 .padding(.top, Space.xxs)
+            if let jumpNote {
+                Label(jumpNote, systemImage: "arrow.triangle.turn.up.right.diamond")
+                    .labelStyle(TightLabelStyle())
+                    .font(.footnote)
+                    .foregroundStyle(host.jumpHostID != nil && jumpNote.contains("missing") ? p.error.color : p.textTertiary.color)
+                    .lineLimit(1)
+                    .padding(.top, Space.xxs)
+            }
             if let command = host.startupCommand {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text("$").foregroundStyle(p.accent.color)

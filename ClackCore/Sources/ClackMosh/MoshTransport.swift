@@ -49,12 +49,17 @@ public struct MoshConnectOptions: Sendable {
     /// Testing aid: delay every datagram by this many milliseconds in each direction
     /// (on our side only), to feel a slow link to a nearby server. 0 = off.
     public var simulatedOneWayDelay: Int
+    /// Start mosh-server over SSH through this jump host (nil = `SSHJumpHost.current`).
+    /// Only the SSH bootstrap goes through it: mosh's UDP goes straight from this device
+    /// to the server, so the server's UDP port must be reachable directly.
+    public var jumpHost: SSHJumpHost?
 
     public init(serverPorts: ClosedRange<UInt16>? = nil, predictionDisplay: PredictionDisplay = .adaptive,
-                simulatedOneWayDelay: Int = 0) {
+                simulatedOneWayDelay: Int = 0, jumpHost: SSHJumpHost? = nil) {
         self.serverPorts = serverPorts
         self.predictionDisplay = predictionDisplay
         self.simulatedOneWayDelay = simulatedOneWayDelay
+        self.jumpHost = jumpHost
     }
 }
 
@@ -111,6 +116,7 @@ public final class MoshTransport: TerminalTransport, @unchecked Sendable {
         var seams = ConnectOptions()
         seams.server.udpPorts = options.serverPorts
         seams.predictionDisplay = options.predictionDisplay
+        seams.jumpHost = options.jumpHost
         if options.simulatedOneWayDelay > 0 {
             seams.linkFactory = DelayedLink.factory(oneWayMilliseconds: options.simulatedOneWayDelay)
         }
@@ -128,15 +134,18 @@ public final class MoshTransport: TerminalTransport, @unchecked Sendable {
         var holdOlderStates = true
         var predictionDisplay = PredictionDisplay.adaptive
         var launcher: MoshServerLauncher = MoshBootstrap.launcher
+        var jumpHost: SSHJumpHost?
     }
 
     static func connect(
         host: HostProfile, credential: Credential, size: TerminalSize, knownHostKey: HostKey?,
         validateHostKey: @escaping HostKeyValidator, options: ConnectOptions
     ) async throws -> MoshTransport {
+        let jump = options.jumpHost ?? SSHJumpHost.current
         let info = try await MoshBootstrap.run(
             host: host, credential: credential, size: size, knownHostKey: knownHostKey,
-            validateHostKey: validateHostKey, options: options.server, launcher: options.launcher
+            validateHostKey: validateHostKey, options: options.server, launcher: options.launcher,
+            jumpHost: jump
         )
         options.onBootstrap?(info)
         guard let key = MoshKey(printable: info.key) else {
@@ -150,11 +159,22 @@ public final class MoshTransport: TerminalTransport, @unchecked Sendable {
             try await transport.waitForContact(timeout: options.udpResponseTimeout)
         } catch {
             await transport.abort()
+            if let jump {
+                throw TransportError.connectFailed(Self.noUDPThroughJump(jump: jump.name, host: endpoint.host, port: info.port))
+            }
             throw TransportError.connectFailed(
                 "mosh-server started but never answered on UDP port \(info.port) of \(endpoint.host). Is UDP to that port allowed through the firewall?"
             )
         }
         return transport
+    }
+
+    /// The bootstrap worked through the jump host, the UDP never did: the usual reason
+    /// is that the server is only reachable through the jump host.
+    static func noUDPThroughJump(jump: String, host: String, port: UInt16) -> String {
+        "mosh-server started on \(host) (reached through the jump host \(jump)), but its UDP port \(port) never answered. "
+            + "Mosh's UDP goes straight from this device to \(host), not through \(jump), so it only works when that port is reachable directly. "
+            + "Connect to this host with SSH instead."
     }
 
     private init(hostname: String, endpoint: MoshEndpoint, info: MoshConnectInfo, core: MoshClient, options: ConnectOptions) {

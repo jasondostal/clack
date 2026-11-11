@@ -41,6 +41,8 @@ struct SessionMenuOverlay: View {
     let current: SessionController
     /// nil: Files isn't offered now (not connected).
     let files: (() -> Void)?
+    /// nil: this session's host has no port forwards running.
+    var forwards: (() -> Void)? = nil
     let end: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -55,7 +57,8 @@ struct SessionMenuOverlay: View {
                         .onTapGesture { menu.close() }
                         .accessibilityHidden(true)
                         .transition(.opacity)
-                    SessionMenuPanel(menu: menu, manager: manager, current: current, files: files, end: end,
+                    SessionMenuPanel(menu: menu, manager: manager, current: current, files: files,
+                                     forwards: forwards, end: end,
                                      compact: compact,
                                      listHeight: min(340, max(112, geometry.size.height - (compact ? 150 : 300))))
                         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
@@ -72,6 +75,7 @@ private struct SessionMenuPanel: View {
     @ObservedObject var manager: SessionManager
     let current: SessionController
     let files: (() -> Void)?
+    var forwards: (() -> Void)? = nil
     let end: () -> Void
     /// Landscape: the actions in one row, so the list keeps its room.
     var compact = false
@@ -160,6 +164,17 @@ private struct SessionMenuPanel: View {
         .accessibilityHint("Browses the files on \(current.title)")
     }
 
+    /// Shown only while this host's port forwards are running.
+    @ViewBuilder private var forwardsButton: some View {
+        if let forwards {
+            Button(action: forwards) {
+                Label("Port forwards", systemImage: "arrow.left.arrow.right").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+            .accessibilityHint("Shows the port forwards running for \(current.title)")
+        }
+    }
+
     private var newSessionButton: some View {
         Button {
             menu.close(keyboardBack: false)
@@ -191,9 +206,10 @@ private struct SessionMenuPanel: View {
                     .accessibilityLabel("This session, \(current.title)")
             }
             if compact && !typeSize.isAccessibilitySize {
-                HStack(spacing: Space.s) { filesButton; newSessionButton; endButton }
+                HStack(spacing: Space.s) { filesButton; forwardsButton; newSessionButton; endButton }
             } else {
                 AdaptiveStack(spacing: Space.s) { filesButton; newSessionButton }
+                forwardsButton
                 endButton
             }
             if isFull {

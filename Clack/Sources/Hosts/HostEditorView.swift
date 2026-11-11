@@ -26,6 +26,11 @@ struct HostEditorView: View {
     @State private var hasSavedPassword = false
     @State private var startupCommand = ""
     @State private var carrier: Carrier = .ssh
+    @State private var jumpHostID: UUID?
+    @State private var forwards: [PortForward] = []
+    @State private var editingForward: ForwardEdit?
+    @State private var showingLiveForwards = false
+    @ObservedObject private var forwardsRegistry = ForwardsRegistry.shared
     @State private var keys: [StoredKeyInfo] = []
     @State private var importingKey = false
     @AppStorage(CredentialStore.synchronizesKey) private var keysSync = false
@@ -58,12 +63,31 @@ struct HostEditorView: View {
         var usesKey: Bool
         var keyID: UUID?
         var carrier: Carrier
+        var jumpHostID: UUID?
+        var forwards: [PortForward]
     }
 
     private var snapshot: Snapshot {
         Snapshot(name: name, hostname: hostname, port: port, username: username, password: password,
-                 command: startupCommand, usesKey: usesKey, keyID: keyID, carrier: carrier)
+                 command: startupCommand, usesKey: usesKey, keyID: keyID, carrier: carrier,
+                 jumpHostID: jumpHostID, forwards: forwards)
     }
+
+    /// A forward being added (nil rule) or edited, for the rule editor sheet.
+    private struct ForwardEdit: Identifiable {
+        let id = UUID()
+        var rule: PortForward?
+    }
+
+    /// The host as edited so far, for the jump host choices (its id is the saved one).
+    private var editedSelf: HostProfile {
+        var host = original ?? template ?? HostProfile(id: Self.newHostID, name: "", hostname: "", username: "", auth: .password)
+        host.jumpHostID = jumpHostID
+        return host
+    }
+
+    /// Stands in for a host not saved yet: nothing refers to it.
+    private static let newHostID = UUID()
 
     private var hasChanges: Bool { initial != nil && initial != snapshot }
 
@@ -99,14 +123,23 @@ struct HostEditorView: View {
                     VStack(alignment: .leading, spacing: Space.xxl) {
                         addressSection
                         carrierSection
+                        routeSection.id(EditorSection.route)
                         authSection
                         commandSection
+                        forwardsSection.id(EditorSection.forwards)
                     }
                     .padding(.horizontal, Space.gutter)
                     .padding(.top, Space.m)
                     .padding(.bottom, Space.xxl)
                 }
                 .scrollDismissesKeyboard(.interactively)
+                #if DEBUG
+                .task {
+                    guard let name = LaunchOptions.editorScroll, let section = EditorSection(rawValue: name) else { return }
+                    try? await Task.sleep(nanoseconds: 900_000_000)
+                    proxy.scrollTo(section, anchor: .top)
+                }
+                #endif
                 .onChange(of: focus) { old, new in
                     if let old {
                         visited.insert(old)
@@ -122,6 +155,26 @@ struct HostEditorView: View {
         }
         .canvasBackground()
         .interactiveDismissDisabled(hasChanges)
+        .sheet(item: $editingForward) { edit in
+            ForwardRuleEditorView(
+                original: edit.rule,
+                others: forwards.filter { $0.id != edit.rule?.id },
+                save: { rule in
+                    if let index = forwards.firstIndex(where: { $0.id == rule.id }) {
+                        forwards[index] = rule
+                    } else {
+                        forwards.append(rule)
+                    }
+                },
+                delete: edit.rule.map { rule in { forwards.removeAll { $0.id == rule.id } } })
+                .environment(\.palette, p)
+                .presentationBackground(p.canvas.color)
+        }
+        .sheet(isPresented: $showingLiveForwards) {
+            ForwardsPanelView(host: editedSelf.with(forwards: forwards))
+                .environment(\.palette, p)
+                .presentationBackground(p.canvas.color)
+        }
         .sheet(isPresented: $importingKey) {
             KeyImportView(initialText: "") { imported in
                 keys.append(imported)
@@ -183,6 +236,150 @@ struct HostEditorView: View {
                       symbol: "antenna.radiowaves.left.and.right"),
             ], selection: $carrier)
         }
+    }
+
+    enum EditorSection: String, Hashable {
+        case route, forwards
+    }
+
+    private var jumpChoices: [HostProfile] {
+        JumpRoute.candidates(for: editedSelf, among: hosts.hosts)
+    }
+
+    private var jumpHostName: String {
+        guard let jumpHostID else { return "None (direct)" }
+        return hosts.host(id: jumpHostID)?.displayName ?? "Missing host"
+    }
+
+    /// "Connect through": another saved host as the jump host (ProxyJump).
+    private var routeSection: some View {
+        VStack(alignment: .leading, spacing: Space.m) {
+            SectionLabel("Connect through")
+            VStack(alignment: .leading, spacing: Space.s) {
+                Text("Jump host")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(p.textSecondary.color)
+                Menu {
+                    Button { jumpHostID = nil } label: {
+                        if jumpHostID == nil { Label("None (direct)", systemImage: "checkmark") } else { Text("None (direct)") }
+                    }
+                    if !jumpChoices.isEmpty { Divider() }
+                    ForEach(jumpChoices) { candidate in
+                        Button { jumpHostID = candidate.id } label: {
+                            let title = candidate.displayName + "  " + HostKeyTrust.endpoint(
+                                hostname: candidate.hostname, port: candidate.port, username: candidate.username)
+                            if candidate.id == jumpHostID { Label(title, systemImage: "checkmark") } else { Text(title) }
+                        }
+                    }
+                    if jumpChoices.isEmpty { Text("No other saved hosts can be one") }
+                } label: {
+                    HStack {
+                        Image(systemName: "arrow.triangle.turn.up.right.diamond")
+                            .foregroundStyle(jumpHostID == nil ? p.textSecondary.color : p.accent.color)
+                        Text(jumpHostName)
+                            .font(Typeface.mono(15, relativeTo: .body))
+                            .foregroundStyle(jumpHostID == nil ? p.textTertiary.color : p.text.color)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(p.textSecondary.color)
+                    }
+                    .modifier(FieldWell(focused: false, problem: jumpHostID != nil && hosts.host(id: jumpHostID!) == nil))
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Jump host: " + jumpHostName)
+                Text(routeHint)
+                    .font(.footnote)
+                    .foregroundStyle(jumpHostID != nil && hosts.host(id: jumpHostID!) == nil ? p.error.color : p.textSecondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var routeHint: String {
+        guard let jumpHostID else {
+            return "Connect straight to this host. Or pick a saved host to sign in to first and reach this one from there (like ssh -J)."
+        }
+        guard let jump = hosts.host(id: jumpHostID) else {
+            return "The jump host isn't on this device (deleted, or not synced yet). Pick another, or None."
+        }
+        if carrier == .mosh {
+            return "Only mosh's start (over SSH) goes through \(jump.displayName). Mosh's UDP goes straight from this device to the host, so it must be reachable directly; if not, connect with SSH."
+        }
+        return "Clack signs in to \(jump.displayName) first, with its own key or password, then reaches this host from there. Files go the same way."
+    }
+
+    /// "Port forwards": the rules, add, edit, delete.
+    private var forwardsSection: some View {
+        VStack(alignment: .leading, spacing: Space.m) {
+            HStack(alignment: .firstTextBaseline) {
+                SectionLabel("Port forwards")
+                Spacer(minLength: Space.s)
+                if original.map({ forwardsRegistry.session(for: $0.id) != nil }) == true {
+                    Button { showingLiveForwards = true } label: {
+                        Label("Live status", systemImage: "dot.radiowaves.left.and.right")
+                            .font(.footnote.weight(.semibold))
+                    }
+                    .buttonStyle(PressDimStyle())
+                    .foregroundStyle(p.accent.color)
+                }
+            }
+            if forwards.isEmpty {
+                Text("None. A forward makes a port on this device reach a port the server can (ssh -L), or runs a SOCKS proxy through it (ssh -D).")
+                    .font(.footnote)
+                    .foregroundStyle(p.textSecondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(forwards.enumerated()), id: \.element.id) { index, rule in
+                        if index > 0 { CardDivider() }
+                        forwardRow(rule)
+                    }
+                }
+                .cardBackground()
+            }
+            if forwards.count < ForwardRuleInput.maxRules {
+                Button { editingForward = ForwardEdit(rule: nil) } label: {
+                    Label("Add forward", systemImage: "plus").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+            }
+            if !forwards.isEmpty || carrier == .mosh {
+                SectionNote(carrier == .mosh ? ForwardsWording.notOverMosh : ForwardsWording.foregroundOnly,
+                            symbol: carrier == .mosh ? "exclamationmark.circle" : "iphone")
+            }
+        }
+    }
+
+    private func forwardRow(_ rule: PortForward) -> some View {
+        Button { editingForward = ForwardEdit(rule: rule) } label: {
+            HStack(spacing: Space.m) {
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    Text(rule.label ?? (rule.kind == .dynamic ? "SOCKS proxy" : "Forward"))
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(p.text.color)
+                        .lineLimit(1)
+                    Text(rule.summary)
+                        .font(Typeface.mono(13, relativeTo: .footnote))
+                        .foregroundStyle(p.textSecondary.color)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: Space.s)
+                CarrierBadge(label: rule.kind == .dynamic ? "-D" : "-L")
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(p.textTertiary.color)
+            }
+            .padding(.horizontal, Space.l)
+            .padding(.vertical, Space.m)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressDimStyle())
+        .accessibilityLabel((rule.label.map { $0 + ", " } ?? "") + rule.summary)
+        .accessibilityHint("Edits this forward")
+        .accessibilityAction(named: "Delete") { forwards.removeAll { $0.id == rule.id } }
     }
 
     private var authSection: some View {
@@ -307,6 +504,8 @@ struct HostEditorView: View {
             username = source.username
             startupCommand = source.startupCommand ?? ""
             carrier = source.carrier
+            jumpHostID = source.jumpHostID
+            forwards = source.forwards
             switch source.auth {
             case .password: usesKey = false
             case .key(let id): usesKey = true; keyID = id
@@ -351,6 +550,9 @@ struct HostEditorView: View {
         host.auth = usesKey ? .key(id: keyID!) : .password
         host.startupCommand = command.isEmpty ? nil : command
         host.carrier = carrier
+        // A jump host that went missing is kept (connecting says so) until changed here.
+        host.jumpHostID = jumpHostID == host.id ? nil : jumpHostID
+        host.forwards = forwards
         do {
             if usesKey {
                 try await CredentialStore.shared.deletePassword(hostID: host.id)

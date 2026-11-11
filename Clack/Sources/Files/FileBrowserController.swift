@@ -71,8 +71,11 @@ final class FileBrowserController: ObservableObject {
             connector.reuseTypedSecret(handoff?.typedSecret)
             self.connector = connector
             model = FileBrowserModel(connect: {
-                try await connector.signIn(host) { credential, known, validate in
-                    try await open(host, credential, known, validate)
+                // Through the host's jump hosts, if it has any, like the terminal.
+                try await connector.route(to: host) { route in
+                    try await connector.signIn(host, route: route) { credential, known, validate in
+                        try await open(host, credential, known, validate)
+                    }
                 }
             }, startPath: handoff?.startPath)
         default:

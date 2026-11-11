@@ -17,15 +17,21 @@ public struct SSHOptions: Sendable, Equatable {
     /// names their `AcceptEnv` allows (commonly `LANG LC_*`) and ignore the rest; a refusal
     /// never fails the session.
     public var environment: [String: String]
+    /// Reach the server through this jump host (a `direct-tcpip` channel it opens)
+    /// instead of a TCP connection of our own. nil = `SSHJumpHost.current`, which is
+    /// nil unless the caller set it: then direct.
+    public var jumpHost: SSHJumpHost?
 
     public init(
         keepaliveInterval: TimeInterval? = 30,
         keepaliveMaxMissed: Int = 3,
-        environment: [String: String] = SSHOptions.localeEnvironment()
+        environment: [String: String] = SSHOptions.localeEnvironment(),
+        jumpHost: SSHJumpHost? = nil
     ) {
         self.keepaliveInterval = keepaliveInterval
         self.keepaliveMaxMissed = keepaliveMaxMissed
         self.environment = environment
+        self.jumpHost = jumpHost
     }
 
     /// Keepalive every 30 s, 3 missed = lost; LANG/LC_* from this process's environment.
@@ -61,15 +67,23 @@ final class SSHConnection: @unchecked Sendable {
     let channel: Channel
     /// What ended the connection, if it ended badly after login.
     let failures: FirstError
-    /// The IP literal the TCP connection actually reached (no brackets for IPv6).
+    /// The IP literal the TCP connection actually reached (no brackets for IPv6). nil
+    /// through a jump host: the TCP connection to the server is the jump host's, and
+    /// its address is not one to send anything else (mosh's UDP) to.
     let remoteAddress: String?
     let remotePort: Int?
+    /// The connections that use this one as their jump host.
+    let dependents: JumpDependents
+    /// The jump host this connection runs through, if any.
+    let jumpHost: SSHJumpHost?
 
-    private init(channel: Channel, failures: FirstError) {
+    private init(channel: Channel, failures: FirstError, dependents: JumpDependents, jumpHost: SSHJumpHost?) {
         self.channel = channel
         self.failures = failures
-        self.remoteAddress = channel.remoteAddress?.ipAddress
-        self.remotePort = channel.remoteAddress?.port
+        self.dependents = dependents
+        self.jumpHost = jumpHost
+        self.remoteAddress = jumpHost == nil ? channel.remoteAddress?.ipAddress : nil
+        self.remotePort = jumpHost == nil ? channel.remoteAddress?.port : nil
     }
 
     static func establish(
@@ -100,7 +114,10 @@ final class SSHConnection: @unchecked Sendable {
         }
 
         let failures = FirstError()
-        let loop = MultiThreadedEventLoopGroup.singleton.next()
+        let dependents = JumpDependents()
+        let jump = options.jumpHost ?? SSHJumpHost.current
+        // A tunnelled connection lives on its jump host's event loop (it is a child channel).
+        let loop = jump?.connection.channel.eventLoop ?? MultiThreadedEventLoopGroup.singleton.next()
         let handshake = HandshakeState(loop: loop, timeout: hooks.handshakeTimeout)
         let hostKeyDelegate = HostKeyDelegate(known: knownHostKey, validator: validateHostKey, handshake: handshake)
         let authDelegate = UserAuthDelegate(username: host.username, primary: primary,
@@ -109,28 +126,40 @@ final class SSHConnection: @unchecked Sendable {
         let keepalive = Keepalive(options: options, failures: failures)
         let kexInit = KexInitBox()
 
-        let bootstrap = ClientBootstrap(group: loop)
-            .connectTimeout(.seconds(15))
-            .channelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), TCP_NODELAY), value: 1)
-            .channelOption(ChannelOptions.socket(SocketOptionLevel(SOL_SOCKET), SO_KEEPALIVE), value: 1)
-            .channelInitializer { channel in
-                channel.eventLoop.makeCompletedFuture {
-                    let config = SSHClientConfiguration(userAuthDelegate: authDelegate, serverAuthDelegate: hostKeyDelegate)
-                    let ssh = NIOSSHHandler(role: .client(config), allocator: channel.allocator, inboundChildChannelInitializer: nil)
-                    try channel.pipeline.syncOperations.addHandler(InboundActivityHandler(keepalive: keepalive, kexInit: kexInit))
-                    try channel.pipeline.syncOperations.addHandler(ssh)
-                    try channel.pipeline.syncOperations.addHandler(
-                        ConnectionHandler(handshake: handshake, failures: failures, keepalive: keepalive)
-                    )
-                    handshake.armTimeout()
-                }
-            }
+        // The SSH client's handlers, on a TCP channel or a jump host's direct-tcpip channel.
+        let install: @Sendable (Channel) throws -> Void = { channel in
+            let config = SSHClientConfiguration(userAuthDelegate: authDelegate, serverAuthDelegate: hostKeyDelegate)
+            let ssh = NIOSSHHandler(role: .client(config), allocator: channel.allocator, inboundChildChannelInitializer: nil)
+            try channel.pipeline.syncOperations.addHandler(JumpLossHandler(dependents: dependents, failures: failures))
+            try channel.pipeline.syncOperations.addHandler(InboundActivityHandler(keepalive: keepalive, kexInit: kexInit))
+            try channel.pipeline.syncOperations.addHandler(ssh)
+            try channel.pipeline.syncOperations.addHandler(
+                ConnectionHandler(handshake: handshake, failures: failures, keepalive: keepalive)
+            )
+            handshake.armTimeout()
+        }
 
         let channel: Channel
-        do {
-            channel = try await bootstrap.connect(host: host.hostname, port: host.port).get()
-        } catch {
-            throw TransportError.connectFailed(ErrorText.connect(error, host: host.hostname, port: host.port))
+        if let jump {
+            do {
+                channel = try await jump.openTunnel(to: host.hostname, port: host.port, failures: failures, initialize: install)
+            } catch {
+                handshake.fail(error)  // settles its promise: nothing else will now
+                throw error
+            }
+        } else {
+            let bootstrap = ClientBootstrap(group: loop)
+                .connectTimeout(.seconds(15))
+                .channelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), TCP_NODELAY), value: 1)
+                .channelOption(ChannelOptions.socket(SocketOptionLevel(SOL_SOCKET), SO_KEEPALIVE), value: 1)
+                .channelInitializer { channel in
+                    channel.eventLoop.makeCompletedFuture { try install(channel) }
+                }
+            do {
+                channel = try await bootstrap.connect(host: host.hostname, port: host.port).get()
+            } catch {
+                throw TransportError.connectFailed(ErrorText.connect(error, host: host.hostname, port: host.port))
+            }
         }
         channel.closeFuture.whenComplete { _ in
             handshake.fail(TransportError.connectFailed("The server closed the connection during the SSH handshake."))
@@ -144,7 +173,7 @@ final class SSHConnection: @unchecked Sendable {
             } onCancel: {
                 channel.close(promise: nil)
             }
-            return SSHConnection(channel: channel, failures: failures)
+            return SSHConnection(channel: channel, failures: failures, dependents: dependents, jumpHost: jump)
         } catch {
             channel.close(promise: nil)
             if Task.isCancelled || error is CancellationError { throw TransportError.connectFailed("Cancelled.") }

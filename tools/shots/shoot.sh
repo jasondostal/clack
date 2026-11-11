@@ -279,6 +279,28 @@ for P in $PALETTES; do
     SETTLE=7 shoot sessions-hosts-xl "${OPEN3[@]}" -debugShowSession hosts "${XL[@]}"
     # An SSH session closed when the background grace ran out, with Reconnect.
     SETTLE=7 shoot sessions-closed-background -debugSampleHosts YES -debugDemoHosts YES -debugOpenSessions 'nas' -debugGraceExpireAfter 4
+
+
+# --- Jump hosts and port forwards (see Clack/Sources/Forwarding/ForwardingLaunchOptions.swift) ---
+# The sample "grafana" host goes through "build box" and forwards port 3000. Its card
+# ("via build box"), the editor's Connect through and Port forwards sections, the rule
+# editor's panel is reached from there (not shot: no taps), a jump host's prompts with
+# the hop named, the forwards panel live (made-up states) and not running, and the
+# delete warning for a host that is another's jump host.
+xcrun simctl status_bar "$DEVICE" override --time 9:41 --batteryState charged --batteryLevel 100 >/dev/null 2>&1 || true
+for P in $PALETTES; do
+    shoot hosts-jump -debugSampleHosts YES
+    shoot editor-route -debugSampleHosts YES -debugEditor grafana -debugEditorScroll route
+    shoot editor-forwards -debugSampleHosts YES -debugEditor grafana -debugEditorScroll forwards
+    shoot editor-forwards-mosh -debugSampleHosts YES -debugEditor 'build box' -debugEditorScroll forwards
+    shoot jump-hostkey -debugSampleHosts YES -debugJumpPrompt hostkey
+    shoot jump-password -debugSampleHosts YES -debugJumpPrompt password
+    shoot forwards-live -debugSampleHosts YES -debugForwards grafana -debugForwardsDemo YES
+    shoot forwards-idle -debugSampleHosts YES -debugForwards grafana
+    shoot hosts-delete-jump -debugSampleHosts YES -debugDeleteHost 'build box'
+done
+xcrun simctl terminate "$DEVICE" "$BUNDLE" >/dev/null 2>&1 || true
+xcrun simctl status_bar "$DEVICE" clear >/dev/null 2>&1 || true
 done
 xcrun simctl terminate "$DEVICE" "$BUNDLE" >/dev/null 2>&1 || true
 xcrun simctl status_bar "$DEVICE" clear >/dev/null 2>&1 || true

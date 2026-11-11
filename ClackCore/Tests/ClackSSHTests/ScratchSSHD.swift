@@ -77,6 +77,43 @@ final class ScratchSSHD {
         _ = try? Self.run(Self.scripts.appendingPathComponent("stop.sh").path, [dir.path])
     }
 
+    /// The key in its authorized_keys, as a credential.
+    func credential() throws -> Credential {
+        .privateKey(openSSH: try String(contentsOfFile: clientKeyPath, encoding: .utf8), passphrase: nil)
+    }
+
+    /// A key-auth host for it, by name (for jump hosts and messages).
+    func host(_ name: String, command: String? = nil) -> HostProfile {
+        HostProfile(name: name, hostname: "127.0.0.1", port: port, username: user, auth: .password, startupCommand: command)
+    }
+
+    /// The host key as `ssh-keygen -lf` prints its fingerprint.
+    func hostKey() throws -> HostKey {
+        let line = try String(contentsOfFile: hostKeyPath, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let algorithm = String(line.split(separator: " ").first ?? "")
+        return HostKey(algorithm: algorithm, fingerprint: try Tools.keygenFingerprint(ofPublicKeyLine: line))
+    }
+
+    /// Every process below the listening sshd: its per-connection processes and theirs.
+    func connectionProcesses() -> [pid_t] {
+        guard let text = try? String(contentsOf: dir.appendingPathComponent("listener.pid"), encoding: .utf8),
+              let listener = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return [] }
+        var found: [pid_t] = []
+        var queue = [listener]
+        while let parent = queue.popLast() {
+            let children = ((try? Self.run("/usr/bin/pgrep", ["-P", "\(parent)"]).1) ?? "")
+                .split(separator: "\n").compactMap { pid_t($0.trimmingCharacters(in: .whitespaces)) }
+            found += children
+            queue += children
+        }
+        return found
+    }
+
+    /// Kills its per-connection processes (every open connection drops; it keeps listening).
+    func dropConnections() {
+        connectionProcesses().forEach { kill($0, SIGKILL) }
+    }
+
     private static func run(_ path: String, _ arguments: [String], environment: [String: String] = [:]) throws -> (Int32, String, String) {
         let process = Process()
         if !environment.isEmpty {

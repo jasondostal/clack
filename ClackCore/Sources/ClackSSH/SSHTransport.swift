@@ -15,7 +15,12 @@ public final class SSHTransport: TerminalTransport, @unchecked Sendable {
     private let lifecycle: SessionLifecycle
 
     /// The IP literal the TCP connection reached (what `host.hostname` resolved to).
+    /// nil through a jump host.
     public var remoteAddress: String? { connection.remoteAddress }
+
+    /// The port forwards running over this connection (nil when none were asked for).
+    /// They stop when the session ends.
+    public let forwarder: SSHPortForwarder?
 
     /// Connects, authenticates, opens a PTY (TERM=xterm-256color) of `size`, and starts
     /// the login shell or `host.startupCommand`. Uses `SSHOptions.default`.
@@ -32,18 +37,21 @@ public final class SSHTransport: TerminalTransport, @unchecked Sendable {
         )
     }
 
-    /// As above, with explicit keepalive and environment settings.
+    /// As above, with explicit keepalive and environment settings, and port forwards
+    /// to run while the session is up (each rule's result is in `forwarder`; a rule
+    /// that can't listen never fails the connect).
     public static func connect(
         host: HostProfile,
         credential: Credential,
         size: TerminalSize,
         knownHostKey: HostKey?,
         validateHostKey: @escaping HostKeyValidator,
-        options: SSHOptions
+        options: SSHOptions,
+        forwards: [PortForward] = []
     ) async throws -> SSHTransport {
         try await connect(
             host: host, credential: credential, size: size, knownHostKey: knownHostKey,
-            validateHostKey: validateHostKey, options: options, hooks: ConnectHooks()
+            validateHostKey: validateHostKey, options: options, forwards: forwards, hooks: ConnectHooks()
         )
     }
 
@@ -57,6 +65,7 @@ public final class SSHTransport: TerminalTransport, @unchecked Sendable {
         knownHostKey: HostKey?,
         validateHostKey: @escaping HostKeyValidator,
         options: SSHOptions = .default,
+        forwards: [PortForward] = [],
         hooks: ConnectHooks
     ) async throws -> SSHTransport {
         let connection = try await SSHConnection.establish(
@@ -75,7 +84,9 @@ public final class SSHTransport: TerminalTransport, @unchecked Sendable {
                 connection.close()
             }
             lifecycle.setOnFinish { connection.close() }
-            return SSHTransport(events: stream, connection: connection, session: session, lifecycle: lifecycle)
+            let forwarder = forwards.isEmpty ? nil : await SSHPortForwarder.start(on: connection, rules: forwards)
+            return SSHTransport(events: stream, connection: connection, session: session, lifecycle: lifecycle,
+                                forwarder: forwarder)
         } catch {
             connection.close()
             if Task.isCancelled || error is CancellationError { throw TransportError.connectFailed("Cancelled.") }
@@ -127,11 +138,13 @@ public final class SSHTransport: TerminalTransport, @unchecked Sendable {
         return session
     }
 
-    private init(events: AsyncStream<TransportEvent>, connection: SSHConnection, session: Channel, lifecycle: SessionLifecycle) {
+    private init(events: AsyncStream<TransportEvent>, connection: SSHConnection, session: Channel, lifecycle: SessionLifecycle,
+                 forwarder: SSHPortForwarder?) {
         self.events = events
         self.connection = connection
         self.session = session
         self.lifecycle = lifecycle
+        self.forwarder = forwarder
     }
 
     /// Dropping the last reference without `close()` still tears the connection down.
