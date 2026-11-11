@@ -25,8 +25,12 @@
 //
 // SwiftTerm cannot copy a terminal, so we build the copy primitive ourselves: "repair
 // bytes" from terminal A to terminal B rewrite every cell that differs (with its exact
-// SGR, minding wide characters), then the modes above, the cursor (re-creating a pending
-// wrap) and the pen. Repairing a blank terminal into B is a clone of B.
+// SGR, minding wide characters), then which rows continue the row above (the terminal's
+// soft-wrap flags, which copy/paste, reflow on resize and the prediction engine's line
+// model read: set the way mosh-server sets them, by writing the row above's last cell and
+// letting the terminal autowrap; cleared by a line feed into the row, which ends a soft
+// wrap), then the modes above, the cursor (re-creating a pending wrap) and the pen.
+// Repairing a blank terminal into B is a clone of B.
 //
 // We keep:
 //   display  a headless SwiftTerm fed exactly the bytes the app's terminal is fed, so it
@@ -299,6 +303,25 @@ final class HostScreens {
                 col = end + 1
             }
         }
+        // Rows that continue the row above (soft wraps). Escape sequences cannot set the
+        // flag; the terminal sets it when it autowraps, so write the last cell of the row
+        // above and then the row's first cell, as mosh-server does for wrapped rows. A
+        // line feed into a row clears it. Row 0's flag (a wrap from scrollback) is left.
+        for row in 1..<rows {
+            let want = isWrapped(b, row), have = isWrapped(a, row)
+            guard want != have else { continue }
+            if !want {
+                out += "\u{1b}[\(row);1H\n"
+                continue
+            }
+            let lastStart = cols >= 2 && cell(b, cols - 1, row - 1).width == 0 ? cols - 2 : cols - 1
+            out += "\u{1b}[\(row);\(lastStart + 1)H"
+            for c in [lastStart, 0].map({ ($0, $0 == 0 ? row : row - 1) }) {
+                let want = cell(b, c.0, c.1)
+                if want.attribute != pen { out += want.attribute.sgrSequence; pen = want.attribute }
+                out += want.width == 0 ? " " : want.text
+            }
+        }
         out += aModes.transition(to: bModes)
         let cursor = b.getCursorLocation()
         if cursor.x >= cols, cursor.y < rows {
@@ -317,6 +340,8 @@ final class HostScreens {
         return Data(out.utf8)
     }
 
+    private static func isWrapped(_ t: Terminal, _ row: Int) -> Bool { t.getLine(row: row)?.isWrapped == true }
+
     /// The first difference between two terminals, by everything diffs depend on.
     static func firstDifference(_ a: Terminal, _ aModes: TerminalModes, _ b: Terminal, _ bModes: TerminalModes) -> String? {
         guard a.cols == b.cols, a.rows == b.rows else { return "size \(a.cols)x\(a.rows) vs \(b.cols)x\(b.rows)" }
@@ -326,6 +351,9 @@ final class HostScreens {
             for col in 0..<a.cols where cell(a, col, row) != cell(b, col, row) {
                 return "cell \(col),\(row): \(cell(a, col, row)) vs \(cell(b, col, row))"
             }
+        }
+        for row in 1..<max(a.rows, 1) where isWrapped(a, row) != isWrapped(b, row) {
+            return "row \(row) wrapped \(isWrapped(a, row)) vs \(isWrapped(b, row))"
         }
         let p = a.getCursorLocation(), q = b.getCursorLocation()
         if p.x != q.x || p.y != q.y { return "cursor \(p) vs \(q)" }
