@@ -29,6 +29,9 @@ DEVICE=$(xcrun simctl list devices booted | grep -F "$SIM (" | head -1 | sed -E 
 [[ -n "$DEVICE" ]] || { echo "simulator '$SIM' is not booted" >&2; exit 1; }
 
 mkdir -p "$OUT"
+# Start from an empty app container so the sample hosts and known hosts are the
+# only ones (the Keychain may survive this on the simulator; nothing here needs it).
+xcrun simctl uninstall "$DEVICE" "$BUNDLE" >/dev/null 2>&1 || true
 xcrun simctl install "$DEVICE" "$APP"
 # Skip iOS's one-time keyboard tutorial, which would cover the keyboard.
 xcrun simctl spawn "$DEVICE" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
@@ -53,9 +56,22 @@ shoot demo-ended -demo YES -debugType 'exit\n'
 # Trust on first use: new host, then a CHANGED key (default: don't connect).
 shoot hostkey-new -demo YES -demoHostKey new
 shoot hostkey-changed -demo YES -demoHostKey changed
-# Hosts list (example hosts added only if the list is empty) and the host editor.
+# Link-health banner: the demo link reports stalled ~1 s in (counting up), live at 25 s.
+shoot link-stalled -demo YES -demoStall YES
+# Password prompt for a saved password host with no saved password (no network:
+# the prompt comes before connecting). Then the retry after a rejected password.
+shoot password-prompt -debugSampleHosts YES -open router
+shoot password-retry -demo YES -demoAuth rejected
+# Hosts list (example hosts added only if the list is empty) and the host editor:
+# a new host, and a saved mosh host.
 shoot hosts -debugSampleHosts YES
 shoot host-editor -debugSampleHosts YES -debugEditor YES
+shoot host-editor-mosh -debugSampleHosts YES -debugEditor 'build box'
+# Quick connect, prefilled; the "save this host?" offer after a quick session.
+shoot quick-connect -debugSampleHosts YES -debugQuickConnect 'admin@[fd00::1]:2222'
+shoot save-offer -debugSampleHosts YES -debugSaveOffer root@192.168.1.1
+# Trusted host keys.
+shoot known-hosts -debugSampleHosts YES -debugKnownHosts YES
 
 xcrun simctl terminate "$DEVICE" "$BUNDLE" >/dev/null 2>&1 || true
 xcrun simctl status_bar "$DEVICE" clear >/dev/null 2>&1 || true

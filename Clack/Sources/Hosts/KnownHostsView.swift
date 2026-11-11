@@ -77,8 +77,9 @@ struct KnownHostsView: View {
             Text(entry.key.fingerprint)
                 .font(.system(size: 12, design: .monospaced))
                 .foregroundStyle(.secondary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .textSelection(.enabled)
         }
         .padding(.vertical, 2)
     }

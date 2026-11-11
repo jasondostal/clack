@@ -90,7 +90,8 @@ struct QuickConnectView: View {
                     if !text.isEmpty, case .failure(let error) = parsed {
                         Text(error.localizedDescription).foregroundStyle(.orange)
                     } else {
-                        Text("e.g. root@192.168.1.1, pi@raspberrypi.local:2222, admin@[fd00::1]")
+                        // verbatim: a literal would turn user@host into a mail link.
+                        Text(verbatim: "e.g. root@192.168.1.1, pi@raspberrypi.local:2222, admin@[fd00::1]")
                     }
                 }
 
