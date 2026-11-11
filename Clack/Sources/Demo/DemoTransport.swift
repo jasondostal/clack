@@ -264,12 +264,17 @@ final class DemoTransport: PredictiveTransport, @unchecked Sendable {
         case "help":
             return [
                 "demo session commands:",
+                "  ls      the demo home folder (ls -a, ls -l, ls -la)",
                 "  colors  the test screen again",
                 "  size    terminal size in cells",
                 "  clear   clear the screen",
                 "  exit    end the session",
                 "Typed keys echo; control keys show as ^X.",
             ].joined(separator: "\r\n") + "\r\n"
+        case "ls", "ls -a", "ls -l", "ls -la", "ls -al", "ll":
+            // "ls -la" -> "la"; ll is ls -la.
+            let flags = command == "ll" ? "la" : String(command.dropFirst(2)).replacingOccurrences(of: " -", with: "")
+            return DemoListing.home(long: flags.contains("l"), all: flags.contains("a"), cols: size.cols)
         case "colors":
             return Self.testScreen(size: size)
         case "size":
