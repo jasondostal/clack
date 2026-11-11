@@ -30,9 +30,17 @@ final class KeyAndFingerprintTests: XCTestCase {
         assertParseFails(key.privateKey, passphrase: nil, containing: "passphrase is required")
     }
 
-    func testEd25519TooManyBcryptRoundsIsExplained() throws {
+    /// 64 rounds was refused under Citadel's KDF; our bcrypt_pbkdf has no such limit.
+    func testEd25519ManyBcryptRounds() throws {
         let key = try Tools.generateKey(type: "ed25519", passphrase: "pw", rounds: 64)
-        assertParseFails(key.privateKey, passphrase: "pw", containing: "bcrypt rounds")
+        XCTAssertEqual(try PrivateKeyParser.publicKeyLine(openSSH: key.privateKey, passphrase: "pw"), publicLine(key.publicKey))
+    }
+
+    /// A key file claiming absurd work is refused up front instead of hanging the app.
+    func testAbsurdBcryptRoundsAreRefused() throws {
+        let key = try Tools.generateKey(type: "ed25519", passphrase: "pw", rounds: 16)
+        let patched = try Self.settingBcryptRounds(of: key.privateKey, to: 1_000_000)
+        assertParseFails(patched, passphrase: "pw", containing: "1000000 bcrypt rounds")
     }
 
     func testECDSAUnencrypted() throws {
@@ -42,15 +50,89 @@ final class KeyAndFingerprintTests: XCTestCase {
         }
     }
 
+    func testECDSAEncrypted() throws {
+        for bits in [256, 384, 521] {
+            let key = try Tools.generateKey(type: "ecdsa", bits: bits, passphrase: "ecdsa pass", rounds: 4)
+            XCTAssertEqual(try PrivateKeyParser.publicKeyLine(openSSH: key.privateKey, passphrase: "ecdsa pass"), publicLine(key.publicKey), "P-\(bits)")
+            assertParseFails(key.privateKey, passphrase: "wrong", containing: "wrong passphrase")
+        }
+    }
+
+    /// Every cipher `ssh-keygen -Z` offers except chacha20-poly1305 and 3des.
+    func testEveryKeyFileCipher() throws {
+        for cipher in OpenSSHKeyCipher.supportedNames {
+            let key = try Tools.generateKey(type: "ed25519", passphrase: "pw-\(cipher)", rounds: 2, cipher: cipher)
+            XCTAssertEqual(try PrivateKeyParser.Container(text: key.privateKey).cipher, cipher)
+            XCTAssertEqual(try PrivateKeyParser.publicKeyLine(openSSH: key.privateKey, passphrase: "pw-\(cipher)"), publicLine(key.publicKey), cipher)
+            assertParseFails(key.privateKey, passphrase: "nope", containing: "wrong passphrase")
+        }
+        let chacha = try Tools.generateKey(type: "ed25519", passphrase: "pw", rounds: 2, cipher: "chacha20-poly1305@openssh.com")
+        assertParseFails(chacha.privateKey, passphrase: "pw", containing: "chacha20-poly1305@openssh.com, which is not supported")
+    }
+
+    /// A flipped ciphertext bit must not yield a key: GCM rejects it, CTR fails the check words.
+    func testTamperedEncryptedKeyIsRejected() throws {
+        for cipher in ["aes256-ctr", "aes256-gcm@openssh.com"] {
+            let key = try Tools.generateKey(type: "ed25519", passphrase: "pw", rounds: 2, cipher: cipher)
+            let tampered = try Self.flippingFirstPrivateByte(of: key.privateKey)
+            XCTAssertThrowsError(try PrivateKeyParser.parse(openSSH: tampered, passphrase: "pw"), cipher)
+        }
+    }
+
     func testUnsupportedKeysFailWithClearMessages() throws {
         let rsa = try Tools.generateKey(type: "rsa", bits: 2048)
         assertParseFails(rsa.privateKey, passphrase: nil, containing: "RSA keys are not supported")
 
-        let ecdsaEncrypted = try Tools.generateKey(type: "ecdsa", passphrase: "pw")
-        assertParseFails(ecdsaEncrypted.privateKey, passphrase: "pw", containing: "ECDSA keys are not supported")
-
         assertParseFails("-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n", passphrase: nil, containing: "PEM")
         assertParseFails("hello", passphrase: nil, containing: "Not an OpenSSH private key")
+    }
+
+    func testLocaleEnvironmentPicksLangAndLCOnly() {
+        let picked = SSHOptions.localeEnvironment(["LANG": "en_US.UTF-8", "LC_CTYPE": "UTF-8", "LC_EMPTY": "", "PATH": "/bin", "LANGUAGE": "en"])
+        XCTAssertEqual(picked, ["LANG": "en_US.UTF-8", "LC_CTYPE": "UTF-8"])
+    }
+
+    // MARK: Key file surgery (for the tests above)
+
+    private static func keyBlob(_ text: String) throws -> [UInt8] {
+        let body = text.split(separator: "\n").filter { !$0.hasPrefix("-----") }.joined()
+        return [UInt8](try XCTUnwrap(Data(base64Encoded: body)))
+    }
+
+    private static func keyText(_ blob: [UInt8]) -> String {
+        let base64 = Data(blob).base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
+        return "-----BEGIN OPENSSH PRIVATE KEY-----\n\(base64)\n-----END OPENSSH PRIVATE KEY-----\n"
+    }
+
+    /// Offsets of the length-prefixed fields after the 15-byte magic.
+    private static func fieldOffsets(_ blob: [UInt8]) -> [Int] {
+        var offsets: [Int] = []
+        var i = 15
+        // cipher, kdf, kdfoptions, then uint32 count, then public blob, private section.
+        for field in 0..<5 {
+            if field == 3 { offsets.append(i); i += 4; continue }
+            offsets.append(i)
+            let n = Int(blob[i]) << 24 | Int(blob[i + 1]) << 16 | Int(blob[i + 2]) << 8 | Int(blob[i + 3])
+            i += 4 + n
+        }
+        offsets.append(i)
+        return offsets
+    }
+
+    private static func settingBcryptRounds(of text: String, to rounds: UInt32) throws -> String {
+        var blob = try keyBlob(text)
+        let kdfOptions = fieldOffsets(blob)[2]
+        let saltLength = Int(blob[kdfOptions + 7])
+        let roundsAt = kdfOptions + 4 + 4 + saltLength
+        for k in 0..<4 { blob[roundsAt + k] = UInt8(rounds >> (24 - 8 * UInt32(k)) & 0xFF) }
+        return keyText(blob)
+    }
+
+    private static func flippingFirstPrivateByte(of text: String) throws -> String {
+        var blob = try keyBlob(text)
+        let privateSection = fieldOffsets(blob)[5]
+        blob[privateSection + 4] ^= 0x01
+        return keyText(blob)
     }
 
     /// The fingerprint format must match `ssh-keygen -lf` byte for byte.

@@ -44,6 +44,56 @@ struct TestServer {
     }
 }
 
+/// A throwaway OpenSSH sshd on this machine that the tests may freeze (SIGSTOP), from env vars:
+///   CLACK_TEST_LOCAL_SSHD_PORT   — it listens on 127.0.0.1 at this port
+///   CLACK_TEST_LOCAL_SSHD_PID    — pid of the listening `sshd -D` (per-connection processes are its children)
+///   CLACK_TEST_LOCAL_SSHD_KEY    — unencrypted private key in its authorized_keys
+///   CLACK_TEST_LOCAL_SSHD_USER   — login name (default: the current user)
+///   CLACK_TEST_LOCAL_SSHD_RSA_ONLY_PORT — optional second local sshd whose only HostKey is RSA
+///   CLACK_TEST_LOCAL_SSHD_KBD_ONLY_PORT — optional local sshd offering only keyboard-interactive
+/// Never point this at a shared server. A non-root sshd only logs in its own user; run e.g.
+///   /usr/sbin/sshd -D -e -f <config>   with Port, ListenAddress 127.0.0.1, HostKey,
+///   AuthorizedKeysFile, PidFile, UsePAM no, StrictModes no and PerSourcePenalties no.
+struct LocalSSHD {
+    let port: Int
+    let pid: pid_t
+    let keyPath: String
+    let user: String
+
+    static func fromEnvironment() throws -> LocalSSHD {
+        let env = ProcessInfo.processInfo.environment
+        guard let port = env["CLACK_TEST_LOCAL_SSHD_PORT"].flatMap(Int.init),
+              let pid = env["CLACK_TEST_LOCAL_SSHD_PID"].flatMap(Int32.init),
+              let key = env["CLACK_TEST_LOCAL_SSHD_KEY"], !key.isEmpty
+        else {
+            throw XCTSkip("set CLACK_TEST_LOCAL_SSHD_PORT, CLACK_TEST_LOCAL_SSHD_PID and CLACK_TEST_LOCAL_SSHD_KEY to run local-sshd tests")
+        }
+        let user = env["CLACK_TEST_LOCAL_SSHD_USER"].flatMap { $0.isEmpty ? nil : $0 } ?? NSUserName()
+        return LocalSSHD(port: port, pid: pid, keyPath: (key as NSString).expandingTildeInPath, user: user)
+    }
+
+    func credential() throws -> Credential {
+        .privateKey(openSSH: try String(contentsOfFile: keyPath, encoding: .utf8), passphrase: nil)
+    }
+
+    func profile(command: String? = nil) -> HostProfile {
+        HostProfile(name: "local-sshd", hostname: "127.0.0.1", port: port, username: user, auth: .password, startupCommand: command)
+    }
+
+    /// Every process below the listener: one subtree per open connection.
+    func connectionProcesses() -> [pid_t] {
+        var found: [pid_t] = []
+        var queue = [pid]
+        while let parent = queue.popLast() {
+            let children = ((try? Tools.run("/usr/bin/pgrep", ["-P", "\(parent)"])) ?? "")
+                .split(separator: "\n").compactMap { pid_t($0) }
+            found += children
+            queue += children
+        }
+        return found
+    }
+}
+
 // MARK: - Processes / temp files
 
 enum Tools {
@@ -78,13 +128,14 @@ enum Tools {
     }
 
     /// Generates a key with ssh-keygen into a fresh temp dir. Returns (private text, public line).
-    static func generateKey(type: String, bits: Int? = nil, passphrase: String = "", rounds: Int? = nil) throws -> (privateKey: String, publicKey: String, path: String) {
+    static func generateKey(type: String, bits: Int? = nil, passphrase: String = "", rounds: Int? = nil, cipher: String? = nil) throws -> (privateKey: String, publicKey: String, path: String) {
         try requireSSHKeygen()
         let dir = try tempDirectory()
         let path = dir.appendingPathComponent("key").path
         var args = ["-q", "-t", type, "-N", passphrase, "-C", "clack-test", "-f", path]
         if let bits { args += ["-b", "\(bits)"] }
         if let rounds { args += ["-a", "\(rounds)"] }
+        if let cipher { args += ["-Z", cipher] }
         _ = try run("/usr/bin/ssh-keygen", args)
         return (try String(contentsOfFile: path, encoding: .utf8), try String(contentsOfFile: path + ".pub", encoding: .utf8), path)
     }

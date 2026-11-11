@@ -1,7 +1,9 @@
 // clack-cli: a minimal interactive SSH client on top of SSHTransport, for macOS.
 //
-//   clack-cli user@host [-p port] [-i keyfile] [command ...]
+//   clack-cli user@host [-p port] [-i keyfile] [-T] [command ...]
 //
+// -T runs the command without a terminal (SSHCommand): stdout and stderr stay separate,
+// nothing is translated, and the exit status is the command's.
 // Without -i it tries ~/.ssh/id_ed25519 then ~/.ssh/id_ecdsa, else asks for a password.
 // Host keys are trusted on first use and remembered in ~/.config/clack/known_hosts.
 
@@ -13,13 +15,14 @@ import ClackTransport
 // MARK: - Arguments
 
 func usage() -> Never {
-    FileHandle.standardError.write(Data("usage: clack-cli user@host [-p port] [-i keyfile] [command ...]\n".utf8))
+    FileHandle.standardError.write(Data("usage: clack-cli user@host [-p port] [-i keyfile] [-T] [command ...]\n".utf8))
     exit(2)
 }
 
 var args = Array(CommandLine.arguments.dropFirst())
 var port = 22
 var keyPath: String?
+var noTerminal = false
 var target: String?
 var commandWords: [String] = []
 while !args.isEmpty {
@@ -35,6 +38,9 @@ while !args.isEmpty {
             guard let value = args.first else { usage() }
             keyPath = (value as NSString).expandingTildeInPath
             args.removeFirst()
+            continue
+        case "-T":
+            noTerminal = true
             continue
         case "-h", "--help":
             usage()
@@ -216,6 +222,25 @@ let profile = HostProfile(
     startupCommand: commandWords.isEmpty ? nil : commandWords.joined(separator: " ")
 )
 let credential = loadCredential()
+
+if noTerminal {
+    guard !commandWords.isEmpty else { usage() }
+    do {
+        let result = try await SSHCommand.run(
+            host: profile, credential: credential, knownHostKey: loadKnownHost(),
+            validateHostKey: validator, command: commandWords.joined(separator: " "),
+            timeout: 24 * 3600
+        )
+        writeAll(STDOUT_FILENO, result.stdout)
+        writeAll(STDERR_FILENO, result.stderr)
+        if let signal = result.exitSignal { fail("remote command killed by SIG\(signal)") }
+        exit(Int32(truncatingIfNeeded: result.exitStatus ?? 255))
+    } catch let timeout as SSHCommandTimedOut {
+        fail(timeout.description)
+    } catch {
+        fail(describe(error))
+    }
+}
 
 let transport: SSHTransport
 do {

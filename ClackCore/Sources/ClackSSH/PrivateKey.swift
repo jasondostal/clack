@@ -1,4 +1,3 @@
-import Citadel
 import Crypto
 import Foundation
 import NIOCore
@@ -7,85 +6,103 @@ import ClackTransport
 
 /// Turns OpenSSH-format private key text into a key NIOSSH can sign with.
 ///
-/// Supported:
-/// - ssh-ed25519, unencrypted or passphrase-protected (bcrypt KDF, aes128-ctr / aes256-ctr,
-///   which is what `ssh-keygen` produces by default).
-/// - ecdsa-sha2-nistp256 / nistp384 / nistp521, unencrypted.
+/// Supported, unencrypted or passphrase-protected (bcrypt KDF with aes128/192/256-ctr,
+/// aes128/192/256-cbc or aes128/256-gcm@openssh.com; `ssh-keygen` uses aes256-ctr):
+/// - ssh-ed25519
+/// - ecdsa-sha2-nistp256 / nistp384 / nistp521
 ///
 /// Not supported (each fails with a specific `authFailed` message):
-/// - RSA: the SSH stack only produces legacy `ssh-rsa` (SHA-1) signatures, which OpenSSH
-///   has refused by default since 8.8, so an RSA key would fail at the server anyway.
-/// - passphrase-protected ECDSA keys, other ciphers (aes256-gcm, chacha20-poly1305),
-///   bcrypt rounds >= 32 (`ssh-keygen -a 32+`), FIDO `sk-*` keys, PEM/PKCS#8 files.
+/// - RSA: Apple's swift-nio-ssh has no RSA keys or signatures, and no API to add a key type.
+/// - chacha20-poly1305 encrypted files, FIDO `sk-*` keys, PEM/PKCS#8 files.
 enum PrivateKeyParser {
     struct Failure: Error, Equatable, CustomStringConvertible {
         let message: String
         var description: String { message }
     }
 
+    /// More bcrypt rounds than this is not a real key: refuse rather than spin for minutes.
+    static let maximumBcryptRounds: UInt32 = 4096
+
     static func parse(openSSH text: String, passphrase: String?) throws -> NIOSSHPrivateKey {
         let container = try Container(text: text)
         let passphrase = passphrase.flatMap { $0.isEmpty ? nil : $0 }
 
-        if container.isEncrypted {
-            guard ["aes256-ctr", "aes128-ctr"].contains(container.cipher) else {
-                throw Failure(message: "Private key is encrypted with \(container.cipher), which is not supported (aes256-ctr and aes128-ctr are).")
-            }
-            guard container.kdf == "bcrypt" else {
-                throw Failure(message: "Private key uses the \(container.kdf) key derivation function, which is not supported.")
-            }
-            if let rounds = container.bcryptRounds, rounds >= 32 {
-                throw Failure(message: "Private key was encrypted with \(rounds) bcrypt rounds; at most 31 are supported. Re-encrypt it with `ssh-keygen -p -a 16 -f <key>`.")
-            }
-            guard passphrase != nil else {
-                throw Failure(message: "Private key is encrypted; a passphrase is required.")
-            }
-        }
-
         switch container.keyType {
-        case "ssh-ed25519":
-            do {
-                let key = try Curve25519.Signing.PrivateKey(
-                    sshEd25519: text, decryptionKey: passphrase.map { Data($0.utf8) }
-                )
-                return NIOSSHPrivateKey(ed25519Key: key)
-            } catch {
-                if container.isEncrypted {
-                    throw Failure(message: "Could not decrypt the private key: wrong passphrase?")
-                }
-                throw Failure(message: "Could not read the ed25519 private key (\(error)).")
-            }
-
-        case "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521":
-            if container.isEncrypted {
-                throw Failure(message: "Passphrase-protected ECDSA keys are not supported yet. Use an ed25519 key, or remove the passphrase with `ssh-keygen -p -f <key>`.")
-            }
-            return try parseECDSA(container: container)
-
+        case "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521":
+            break
         case "ssh-rsa":
-            throw Failure(message: "RSA keys are not supported: the SSH library can only make legacy ssh-rsa (SHA-1) signatures, which modern OpenSSH servers reject. Use an ed25519 key (`ssh-keygen -t ed25519`).")
-
+            throw Failure(message: "RSA keys are not supported yet: the SSH library this app uses (swift-nio-ssh) has no RSA support. Use an ed25519 key (`ssh-keygen -t ed25519`).")
         default:
             throw Failure(message: "Unsupported private key type \(container.keyType).")
+        }
+
+        var section = try container.decryptedPrivateSection(passphrase: passphrase)
+        guard
+            let check0 = section.readInteger(as: UInt32.self),
+            let check1 = section.readInteger(as: UInt32.self)
+        else { throw Failure(message: "Private key is corrupt (truncated private section).") }
+        guard check0 == check1 else {
+            throw Failure(message: container.isEncrypted
+                ? "Could not decrypt the private key: wrong passphrase?"
+                : "Private key is corrupt (check bytes mismatch).")
+        }
+        guard let keyType = section.readSSHStringValue(), keyType == container.keyType else {
+            throw Failure(message: "Private key is corrupt (key type mismatch).")
+        }
+
+        let key: NIOSSHPrivateKey
+        if keyType == "ssh-ed25519" {
+            key = try parseEd25519(&section)
+        } else {
+            key = try parseECDSA(&section, keyType: keyType)
+        }
+        // The private half must belong to the public key stored in the clear.
+        guard Data(publicKeyBlob(key)) == container.publicBlob else {
+            throw Failure(message: "Private key is corrupt (public key mismatch).")
+        }
+        return key
+    }
+
+    /// The SSH wire-format blob of a public key ("string type, ...").
+    static func publicKeyBlob(_ key: NIOSSHPrivateKey) -> [UInt8] {
+        publicKeyBlob(key.publicKey)
+    }
+
+    static func publicKeyBlob(_ key: NIOSSHPublicKey) -> [UInt8] {
+        // "type base64" is the only public serialisation swift-nio-ssh offers.
+        let line = String(openSSHPublicKey: key)
+        let base64 = line.split(separator: " ").dropFirst().first.map(String.init) ?? ""
+        return [UInt8](Data(base64Encoded: base64) ?? Data())
+    }
+
+    // MARK: Ed25519
+
+    private static func parseEd25519(_ section: inout ByteBuffer) throws -> NIOSSHPrivateKey {
+        // string pk (32), string sk (64: seed || pk), string comment
+        guard
+            let publicKey = section.readSSHBytes(), publicKey.count == 32,
+            let secret = section.readSSHBytes(), secret.count == 64
+        else { throw Failure(message: "Private key is corrupt (bad ed25519 layout).") }
+        do {
+            let key = try Curve25519.Signing.PrivateKey(rawRepresentation: secret.prefix(32))
+            guard key.publicKey.rawRepresentation == publicKey, secret.suffix(32) == publicKey else {
+                throw Failure(message: "Private key is corrupt (public key mismatch).")
+            }
+            return NIOSSHPrivateKey(ed25519Key: key)
+        } catch let failure as Failure {
+            throw failure
+        } catch {
+            throw Failure(message: "Could not read the ed25519 private key (\(error)).")
         }
     }
 
     // MARK: ECDSA
 
-    private static func parseECDSA(container: Container) throws -> NIOSSHPrivateKey {
-        var buffer = container.privateSection
+    private static func parseECDSA(_ section: inout ByteBuffer, keyType: String) throws -> NIOSSHPrivateKey {
         guard
-            let check0 = buffer.readInteger(as: UInt32.self),
-            let check1 = buffer.readInteger(as: UInt32.self),
-            check0 == check1
-        else { throw Failure(message: "Private key is corrupt (check bytes mismatch).") }
-
-        guard
-            let keyType = buffer.readSSHStringValue(),
-            keyType == container.keyType,
-            let curve = buffer.readSSHStringValue(),
-            let q = buffer.readSSHBytes(),
-            let d = buffer.readSSHBytes()
+            let curve = section.readSSHStringValue(),
+            let q = section.readSSHBytes(),
+            let d = section.readSSHBytes()
         else { throw Failure(message: "Private key is corrupt (bad ECDSA layout).") }
 
         func scalar(_ length: Int) throws -> Data {
@@ -97,21 +114,21 @@ enum PrivateKeyParser {
         }
 
         do {
-            switch curve {
-            case "nistp256":
+            switch (keyType, curve) {
+            case ("ecdsa-sha2-nistp256", "nistp256"):
                 let key = try P256.Signing.PrivateKey(rawRepresentation: scalar(32))
                 guard key.publicKey.x963Representation == q else { throw Failure(message: "Private key is corrupt (public key mismatch).") }
                 return NIOSSHPrivateKey(p256Key: key)
-            case "nistp384":
+            case ("ecdsa-sha2-nistp384", "nistp384"):
                 let key = try P384.Signing.PrivateKey(rawRepresentation: scalar(48))
                 guard key.publicKey.x963Representation == q else { throw Failure(message: "Private key is corrupt (public key mismatch).") }
                 return NIOSSHPrivateKey(p384Key: key)
-            case "nistp521":
+            case ("ecdsa-sha2-nistp521", "nistp521"):
                 let key = try P521.Signing.PrivateKey(rawRepresentation: scalar(66))
                 guard key.publicKey.x963Representation == q else { throw Failure(message: "Private key is corrupt (public key mismatch).") }
                 return NIOSSHPrivateKey(p521Key: key)
             default:
-                throw Failure(message: "Unsupported ECDSA curve \(curve).")
+                throw Failure(message: "Unsupported ECDSA curve \(curve) for \(keyType).")
             }
         } catch let failure as Failure {
             throw failure
@@ -126,10 +143,14 @@ enum PrivateKeyParser {
     struct Container {
         var cipher: String
         var kdf: String
+        var kdfSalt: [UInt8]?
         var bcryptRounds: UInt32?
         var keyType: String
+        var publicBlob: Data
         /// Still encrypted when `isEncrypted`.
         var privateSection: ByteBuffer
+        /// Whatever follows the private section: the AEAD tag for GCM-encrypted files.
+        var trailer: [UInt8]
 
         var isEncrypted: Bool { cipher != "none" }
 
@@ -162,8 +183,12 @@ enum PrivateKeyParser {
             guard count == 1 else {
                 throw Failure(message: "Key files holding \(count) keys are not supported.")
             }
-            guard var publicBlob = buffer.readSSHBuffer(), let keyType = publicBlob.readSSHStringValue() else {
+            guard let publicBlob = buffer.readSSHBytes() else {
                 throw Failure(message: "Private key is corrupt (missing public key).")
+            }
+            var blob = ByteBuffer(bytes: publicBlob)
+            guard let keyType = blob.readSSHStringValue() else {
+                throw Failure(message: "Private key is corrupt (missing public key type).")
             }
             guard let privateSection = buffer.readSSHBuffer() else {
                 throw Failure(message: "Private key is corrupt (missing private section).")
@@ -171,12 +196,54 @@ enum PrivateKeyParser {
             self.cipher = cipher
             self.kdf = kdf
             self.keyType = keyType
+            self.publicBlob = publicBlob
             self.privateSection = privateSection
+            self.trailer = buffer.readBytes(length: buffer.readableBytes) ?? []
             if kdf == "bcrypt" {
-                _ = kdfOptions.readSSHBuffer() // salt
+                self.kdfSalt = kdfOptions.readSSHBytes().map { [UInt8]($0) }
                 self.bcryptRounds = kdfOptions.readInteger(as: UInt32.self)
             } else {
+                self.kdfSalt = nil
                 self.bcryptRounds = nil
+            }
+        }
+
+        /// The private section in the clear (still starting with the two check words).
+        func decryptedPrivateSection(passphrase: String?) throws -> ByteBuffer {
+            guard isEncrypted else {
+                guard kdf == "none" else { throw Failure(message: "Private key is corrupt (key derivation \(kdf) without a cipher).") }
+                return privateSection
+            }
+            guard let algorithm = OpenSSHKeyCipher(name: cipher) else {
+                throw Failure(message: "Private key is encrypted with \(cipher), which is not supported (\(OpenSSHKeyCipher.supportedNames.joined(separator: ", ")) are).")
+            }
+            guard kdf == "bcrypt" else {
+                throw Failure(message: "Private key uses the \(kdf) key derivation function, which is not supported.")
+            }
+            guard let salt = kdfSalt, !salt.isEmpty, let rounds = bcryptRounds, rounds >= 1 else {
+                throw Failure(message: "Private key is corrupt (bad bcrypt parameters).")
+            }
+            guard rounds <= PrivateKeyParser.maximumBcryptRounds else {
+                throw Failure(message: "Private key was encrypted with \(rounds) bcrypt rounds; at most \(PrivateKeyParser.maximumBcryptRounds) are supported. Re-encrypt it with `ssh-keygen -p -a 16 -f <key>`.")
+            }
+            guard let passphrase else {
+                throw Failure(message: "Private key is encrypted; a passphrase is required.")
+            }
+            let ciphertext = [UInt8](privateSection.readableBytesView)
+            guard !ciphertext.isEmpty, ciphertext.count % algorithm.blockSize == 0, trailer.count >= algorithm.tagLength else {
+                throw Failure(message: "Private key is corrupt (encrypted section has a bad length).")
+            }
+            guard let keyAndIV = BcryptPBKDF.derive(
+                password: Array(passphrase.utf8), salt: salt, rounds: Int(rounds),
+                keyLength: algorithm.keyLength + algorithm.ivLength
+            ) else {
+                throw Failure(message: "Private key is corrupt (bad bcrypt parameters).")
+            }
+            do {
+                let plaintext = try algorithm.decrypt(ciphertext, tag: Array(trailer.prefix(algorithm.tagLength)), keyAndIV: keyAndIV)
+                return ByteBuffer(bytes: plaintext)
+            } catch is OpenSSHKeyCipher.AuthenticationFailed {
+                throw Failure(message: "Could not decrypt the private key: wrong passphrase?")
             }
         }
     }

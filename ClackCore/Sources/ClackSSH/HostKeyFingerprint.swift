@@ -8,9 +8,7 @@ extension HostKey {
     /// The algorithm name and `SHA256:` fingerprint of a server key, formatted exactly like
     /// `ssh-keygen -lf`: SHA-256 over the key's wire-format blob, base64 without padding.
     init(_ key: NIOSSHPublicKey) {
-        var blob = ByteBuffer()
-        key.write(to: &blob)
-        self.init(algorithm: HostKey.algorithmName(of: key), wireBlob: Data(blob.readableBytesView))
+        self.init(algorithm: HostKey.algorithmName(of: key), wireBlob: Data(PrivateKeyParser.publicKeyBlob(key)))
     }
 
     init(algorithm: String, wireBlob: Data) {
