@@ -6,6 +6,7 @@ import UIKit
 struct ClackApp: App {
     @StateObject private var hosts = HostStore()
     @StateObject private var activity = HostActivityStore()
+    @AppStorage(AppSettings.paletteKey) private var paletteName = Palette.graphite.name
 
     init() {
         #if DEBUG
@@ -19,11 +20,14 @@ struct ClackApp: App {
 
     var body: some Scene {
         WindowGroup {
+            // Colours are read from Palette.current when views are built, so a theme
+            // change rebuilds the whole tree (which also closes the Settings panel).
             RootView()
+                .id(Palette.named(paletteName).name)
                 .environmentObject(hosts)
                 .environmentObject(activity)
                 .preferredColorScheme(.dark)
-                .tint(Palette.current.accent.color)
+                .tint(Palette.named(paletteName).accent.color)
         }
     }
 }

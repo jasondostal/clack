@@ -95,13 +95,23 @@ struct Palette: Equatable {
 
     static let all = [graphite, slate]
 
-    /// The palette for this run: `-palette a|b` (launch argument), else A.
-    static let current: Palette = {
-        switch UserDefaults.standard.string(forKey: "palette")?.lowercased() {
+    /// What the Settings screen calls each palette.
+    var title: String { name == "b" ? "Slate" : "Graphite" }
+    var detail: String {
+        name == "b" ? "Cool blue-grey with a sky-blue accent." : "Warm near-black with an orange accent."
+    }
+
+    static func named(_ name: String?) -> Palette {
+        switch name?.lowercased() {
         case "b", "slate": return .slate
         default: return .graphite
         }
-    }()
+    }
+
+    /// The user's theme (Settings), or `-palette a|b` for one run; Graphite if unset.
+    /// Read on every use, so a change shows as soon as views are rebuilt (the app
+    /// root rebuilds itself when the setting changes).
+    static var current: Palette { named(UserDefaults.standard.string(forKey: AppSettings.paletteKey)) }
 
     /// Pairs of (text, background) that carry body text somewhere in the app, with
     /// the minimum contrast each must meet (WCAG AA: 4.5 body text, 3 large text and

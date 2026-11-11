@@ -10,6 +10,9 @@ enum AppSettings {
     static let keySoundKey = "keySound"
     /// Bool, default on: a light haptic per accessory key press.
     static let keyHapticsKey = "keyHaptics"
+    /// `Palette.name` ("a" graphite, "b" slate), default graphite. A launch argument
+    /// `-palette b` overrides it for one run.
+    static let paletteKey = "palette"
 
     static func predictionMode(in defaults: UserDefaults = .standard) -> PredictionMode {
         defaults.string(forKey: predictionModeKey).flatMap(PredictionMode.init(rawValue:)) ?? .adaptive
