@@ -76,12 +76,16 @@ final class SSHConnection: @unchecked Sendable {
     let dependents: JumpDependents
     /// The jump host this connection runs through, if any.
     let jumpHost: SSHJumpHost?
+    /// Channels the server opens (agent forwarding's, once a session asked for it).
+    let inbound: InboundChannels
 
-    private init(channel: Channel, failures: FirstError, dependents: JumpDependents, jumpHost: SSHJumpHost?) {
+    private init(channel: Channel, failures: FirstError, dependents: JumpDependents, jumpHost: SSHJumpHost?,
+                 inbound: InboundChannels) {
         self.channel = channel
         self.failures = failures
         self.dependents = dependents
         self.jumpHost = jumpHost
+        self.inbound = inbound
         self.remoteAddress = jumpHost == nil ? channel.remoteAddress?.ipAddress : nil
         self.remotePort = jumpHost == nil ? channel.remoteAddress?.port : nil
     }
@@ -125,11 +129,14 @@ final class SSHConnection: @unchecked Sendable {
                                             onAttempt: hooks.onAuthAttempt, handshake: handshake)
         let keepalive = Keepalive(options: options, failures: failures)
         let kexInit = KexInitBox()
+        // Refuses every channel the server opens until a session asks for agent forwarding.
+        let inbound = InboundChannels()
 
         // The SSH client's handlers, on a TCP channel or a jump host's direct-tcpip channel.
         let install: @Sendable (Channel) throws -> Void = { channel in
             let config = SSHClientConfiguration(userAuthDelegate: authDelegate, serverAuthDelegate: hostKeyDelegate)
-            let ssh = NIOSSHHandler(role: .client(config), allocator: channel.allocator, inboundChildChannelInitializer: nil)
+            let ssh = NIOSSHHandler(role: .client(config), allocator: channel.allocator,
+                                    inboundChildChannelInitializer: { child, type in inbound.initialize(child, type: type) })
             try channel.pipeline.syncOperations.addHandler(JumpLossHandler(dependents: dependents, failures: failures))
             try channel.pipeline.syncOperations.addHandler(InboundActivityHandler(keepalive: keepalive, kexInit: kexInit))
             try channel.pipeline.syncOperations.addHandler(ssh)
@@ -173,7 +180,8 @@ final class SSHConnection: @unchecked Sendable {
             } onCancel: {
                 channel.close(promise: nil)
             }
-            return SSHConnection(channel: channel, failures: failures, dependents: dependents, jumpHost: jump)
+            return SSHConnection(channel: channel, failures: failures, dependents: dependents, jumpHost: jump,
+                                 inbound: inbound)
         } catch {
             channel.close(promise: nil)
             if Task.isCancelled || error is CancellationError { throw TransportError.connectFailed("Cancelled.") }

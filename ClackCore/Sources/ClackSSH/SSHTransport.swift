@@ -22,6 +22,10 @@ public final class SSHTransport: TerminalTransport, @unchecked Sendable {
     /// They stop when the session ends.
     public let forwarder: SSHPortForwarder?
 
+    /// Whether this session forwards an agent: off (not asked for), active, or refused
+    /// by the server (the session runs anyway).
+    public let agentForwarding: SSHAgentForwardingStatus
+
     /// Connects, authenticates, opens a PTY (TERM=xterm-256color) of `size`, and starts
     /// the login shell or `host.startupCommand`. Uses `SSHOptions.default`.
     public static func connect(
@@ -37,9 +41,11 @@ public final class SSHTransport: TerminalTransport, @unchecked Sendable {
         )
     }
 
-    /// As above, with explicit keepalive and environment settings, and port forwards
-    /// to run while the session is up (each rule's result is in `forwarder`; a rule
-    /// that can't listen never fails the connect).
+    /// As above, with explicit keepalive and environment settings, port forwards to run
+    /// while the session is up (each rule's result is in `forwarder`; a rule that can't
+    /// listen never fails the connect), and agent forwarding (`agent`: asked for on this
+    /// session only, never on its jump hosts; a server that refuses it doesn't fail the
+    /// connect, see `agentForwarding`).
     public static func connect(
         host: HostProfile,
         credential: Credential,
@@ -47,11 +53,12 @@ public final class SSHTransport: TerminalTransport, @unchecked Sendable {
         knownHostKey: HostKey?,
         validateHostKey: @escaping HostKeyValidator,
         options: SSHOptions,
-        forwards: [PortForward] = []
+        forwards: [PortForward] = [],
+        agent: SSHAgentForwarding? = nil
     ) async throws -> SSHTransport {
         try await connect(
             host: host, credential: credential, size: size, knownHostKey: knownHostKey,
-            validateHostKey: validateHostKey, options: options, forwards: forwards, hooks: ConnectHooks()
+            validateHostKey: validateHostKey, options: options, forwards: forwards, agent: agent, hooks: ConnectHooks()
         )
     }
 
@@ -66,6 +73,7 @@ public final class SSHTransport: TerminalTransport, @unchecked Sendable {
         validateHostKey: @escaping HostKeyValidator,
         options: SSHOptions = .default,
         forwards: [PortForward] = [],
+        agent: SSHAgentForwarding? = nil,
         hooks: ConnectHooks
     ) async throws -> SSHTransport {
         let connection = try await SSHConnection.establish(
@@ -75,10 +83,10 @@ public final class SSHTransport: TerminalTransport, @unchecked Sendable {
         let (stream, continuation) = AsyncStream.makeStream(of: TransportEvent.self, bufferingPolicy: .unbounded)
         let lifecycle = SessionLifecycle(continuation: continuation, failures: connection.failures)
         do {
-            let session = try await withTaskCancellationHandler {
+            let (session, agentStatus) = try await withTaskCancellationHandler {
                 try await openSession(
                     on: connection, lifecycle: lifecycle, size: size,
-                    command: host.startupCommand, environment: options.environment
+                    command: host.startupCommand, environment: options.environment, agent: agent
                 )
             } onCancel: {
                 connection.close()
@@ -86,7 +94,7 @@ public final class SSHTransport: TerminalTransport, @unchecked Sendable {
             lifecycle.setOnFinish { connection.close() }
             let forwarder = forwards.isEmpty ? nil : await SSHPortForwarder.start(on: connection, rules: forwards)
             return SSHTransport(events: stream, connection: connection, session: session, lifecycle: lifecycle,
-                                forwarder: forwarder)
+                                forwarder: forwarder, agentForwarding: agentStatus)
         } catch {
             connection.close()
             if Task.isCancelled || error is CancellationError { throw TransportError.connectFailed("Cancelled.") }
@@ -95,11 +103,13 @@ public final class SSHTransport: TerminalTransport, @unchecked Sendable {
         }
     }
 
-    /// Opens the `session` channel, requests the PTY and environment, then the shell or command.
+    /// Opens the `session` channel, requests the PTY, environment and agent forwarding,
+    /// then the shell or command. The agent request goes before the shell (so its
+    /// SSH_AUTH_SOCK is set) without waiting for its reply: replies come in order.
     private static func openSession(
         on connection: SSHConnection, lifecycle: SessionLifecycle, size: TerminalSize,
-        command: String?, environment: [String: String]
-    ) async throws -> Channel {
+        command: String?, environment: [String: String], agent: SSHAgentForwarding?
+    ) async throws -> (Channel, SSHAgentForwardingStatus) {
         let sessionHandler = SessionHandler(sink: lifecycle)
         let session = try await connection.openSession(sessionHandler)
 
@@ -120,6 +130,7 @@ public final class SSHTransport: TerminalTransport, @unchecked Sendable {
                 throw TransportError.connectFailed("The server refused to allocate a terminal (PTY).")
             }
             SSHConnection.sendEnvironment(environment, on: session)
+            let agentReply = agent.map { connection.requestAgentForwarding($0, on: session, handler: sessionHandler) }
             if let command, !command.isEmpty {
                 let exec = SSHChannelRequestEvent.ExecRequest(command: command, wantReply: true)
                 guard try await sessionHandler.request(exec, on: session).get() else {
@@ -130,21 +141,22 @@ public final class SSHTransport: TerminalTransport, @unchecked Sendable {
                     throw TransportError.connectFailed("The server refused to start a shell.")
                 }
             }
+            return (session, await SSHConnection.agentStatus(agentReply, agent: agent))
         } catch let error as TransportError {
             throw error
         } catch {
             throw TransportError.connectFailed("The session closed while it was being set up (\(ErrorText.protocolFailure(error))).")
         }
-        return session
     }
 
     private init(events: AsyncStream<TransportEvent>, connection: SSHConnection, session: Channel, lifecycle: SessionLifecycle,
-                 forwarder: SSHPortForwarder?) {
+                 forwarder: SSHPortForwarder?, agentForwarding: SSHAgentForwardingStatus) {
         self.events = events
         self.connection = connection
         self.session = session
         self.lifecycle = lifecycle
         self.forwarder = forwarder
+        self.agentForwarding = agentForwarding
     }
 
     /// Dropping the last reference without `close()` still tears the connection down.
