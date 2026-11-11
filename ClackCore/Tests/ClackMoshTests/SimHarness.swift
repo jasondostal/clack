@@ -51,13 +51,26 @@ final class SimHarness {
     }
     /// The user-stream state carrying the most recent input.
     private(set) var lastInputFrame: UInt64 = 0
-    let client: MoshClient
+    /// The current client: a new object after each resume (the old one is gone).
+    private(set) var client: MoshClient
     let server: FakeMoshServer
     var link: LinkProfile
     private var rng: SeededRandom
-    private var inFlight: [(at: UInt64, order: Int, toServer: Bool, data: Data)] = []
+    /// Datagrams under way; `address` is the client socket it comes from or goes to.
+    private var inFlight: [(at: UInt64, order: Int, toServer: Bool, address: Int, data: Data)] = []
     private var order = 0
-    let app: Terminal
+    /// The app's terminal (a fresh one after each resume).
+    private(set) var app: Terminal
+    /// The current client's sockets (a roam opens another; old ones still receive), and
+    /// the one it sends from. A killed or suspended client's sockets are gone.
+    private var addresses: Set<Int> = [0]
+    private var address = 0
+    private var nextAddress = 1
+    /// Every sequence number any client put on the wire (lost or not), in order.
+    private(set) var sentSequenceNumbers: [UInt64] = []
+    /// Why the current client ended, if it failed.
+    private(set) var failure: MoshResumeError?
+    let key: MoshKey
     private(set) var overlay = PredictionOverlay.empty
     private(set) var outputEvents = 0
     private(set) var connectivity: [(at: UInt64, change: Connectivity)] = []
@@ -71,6 +84,7 @@ final class SimHarness {
     init(link: LinkProfile = LinkProfile(), seed: UInt64 = 1, cols: Int = 80, rows: Int = 24,
          holdOlderStates: Bool = true, prediction: PredictionDisplay = .adaptive) throws {
         let key = MoshKey(bytes: (0..<16).map { UInt8(($0 * 7 + 3) & 0xFF) })
+        self.key = key
         self.link = link
         self.cols = cols
         self.rows = rows
@@ -149,17 +163,18 @@ final class SimHarness {
         inFlight.removeAll { $0.at <= now }
         for packet in due {
             if packet.toServer {
-                server.receive(packet.data, now: now)
-            } else if !finished {
+                server.receive(packet.data, now: now, from: packet.address)
+            } else if !finished && addresses.contains(packet.address) {
                 apply(client.receive(packet.data, now: now))
             }
         }
         if !finished { apply(client.service(now: now)) }
-        for datagram in server.tick(now: now) { transmit(datagram, toServer: false) }
+        for datagram in server.tick(now: now) { transmit(datagram, toServer: false, address: server.clientAddress) }
         onStep?(self)
     }
 
-    private func transmit(_ datagram: Data, toServer: Bool) {
+    private func transmit(_ datagram: Data, toServer: Bool, address: Int) {
+        if toServer, let packet = try? server.codec.open(datagram) { sentSequenceNumbers.append(packet.seq) }
         if rng.chance(toServer ? link.lossUp : link.lossDown) {
             datagramsLost += 1
             return
@@ -167,21 +182,72 @@ final class SimHarness {
         var at = now + link.oneWay
         if rng.chance(link.reorder) { at += 1 + rng.below(max(link.reorderExtra, 1)) }
         order += 1
-        inFlight.append((at, order, toServer, datagram))
+        inFlight.append((at, order, toServer, address, datagram))
     }
 
     private func apply(_ effects: MoshEffects) {
         guard !finished else { return }
-        if effects.roam { roams.append(now) }
+        if effects.roam {
+            roams.append(now)
+            address = nextAddress
+            nextAddress += 1
+            addresses.insert(address)
+        }
+        if let error = effects.error { failure = error }
         for bytes in effects.output {
             app.feed(byteArray: [UInt8](bytes))
             outputEvents += 1
         }
         for change in effects.connectivity { connectivity.append((now, change)) }
         if let overlay = effects.overlay { self.overlay = overlay }
-        for datagram in effects.datagrams { transmit(datagram, toServer: true) }
+        for datagram in effects.datagrams { transmit(datagram, toServer: true, address: address) }
         if effects.finished { finished = true }
     }
+
+    // MARK: Suspend, kill, resume
+
+    /// The app goes to the background: the client freezes and its snapshot is kept
+    /// (secret in `store`). Then the process goes away (its sockets with it).
+    func suspend(store: MoshResumeStore) throws -> MoshResumeSnapshot {
+        let suspended = try client.suspend(now: now, hostname: "fake", endpoint: MoshEndpoint(host: "192.0.2.1", port: 60001),
+                                           serverPID: nil, takenAt: clock.date)
+        try store.save(suspended.secret)
+        finished = true
+        addresses = []
+        return suspended.snapshot
+    }
+
+    /// The process dies at this instant: nothing more is sent, its sockets are gone.
+    func kill() {
+        client.killForTesting()
+        finished = true
+        addresses = []
+    }
+
+    /// A new process continues the session from `snapshot` (secret from `store`), with a
+    /// fresh app terminal of `cols` x `rows` and a new socket.
+    func resume(_ snapshot: MoshResumeSnapshot, store: MoshResumeStore, cols: Int? = nil, rows: Int? = nil,
+                contactTimeout: UInt64 = 15_000) throws {
+        let cols = cols ?? self.cols, rows = rows ?? self.rows
+        let secret = try MoshClient.secret(for: snapshot, in: store)
+        let clock = self.clock
+        let display = client.predictionDisplay
+        client = try MoshClient(resuming: secret, snapshot: snapshot, size: TerminalSize(cols: cols, rows: rows), now: now,
+                                store: store, contactTimeout: contactTimeout, wallClock: { clock.date })
+        client.predictionDisplay = display
+        app = Terminal(delegate: SilentTerminalDelegate(), options: TerminalOptions(cols: cols, rows: rows, scrollback: 100))
+        outputEvents = 0
+        overlay = .empty
+        finished = false
+        failure = nil
+        address = nextAddress
+        nextAddress += 1
+        addresses = [address]
+        apply(client.start(now: now))
+    }
+
+    /// The current client is resumed (the server answered with a state it holds).
+    var resumed: Bool { client.resume?.resumed ?? true }
 
     // MARK: Looking
 
@@ -216,7 +282,11 @@ final class SimHarness {
     }
 
     /// The screen the server's program is showing, as an independent SwiftTerm sees it.
-    var serverScreen: String { Self.screenText(server.referenceScreen(initialCols: cols, initialRows: rows)) }
+    var serverScreen: String {
+        let reference = server.referenceScreen(initialCols: cols, initialRows: rows)
+        guard reference.cols == app.cols, reference.rows == app.rows else { return "size \(reference.cols)x\(reference.rows): " + Self.screenText(reference) }
+        return Self.screenText(reference)
+    }
     var appScreen: String { Self.screenText(app) }
     var mirrorScreen: String { Self.screenText(client.screens.display) }
 

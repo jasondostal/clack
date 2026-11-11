@@ -107,6 +107,9 @@ final class MoshSession {
         var remoteShutdown = false
         /// Set when a new host state was applied.
         var applied: Applied?
+        /// The throwaway_num of an authentic instruction, applied or not: the oldest host
+        /// state the server may still diff against, i.e. the newest of our acks it has.
+        var throwaway: UInt64?
     }
 
     struct Applied {
@@ -152,9 +155,28 @@ final class MoshSession {
     /// When the last authentic datagram from the server arrived.
     private(set) var lastHeard: UInt64 = 0
 
-    // Fragments
-    private var nextFragmentID: UInt64 = 0
+    // Fragments. An instruction's fragment id is the sequence number of its first
+    // datagram: unique for the key, like the sequence numbers (see Resume.swift), so a
+    // resumed session never reuses an id the server may hold a partial instruction for.
     private var assembler = FragmentAssembler()
+
+    /// A datagram about to be sealed, for `sendGate`.
+    struct SendPlan {
+        /// The highest sequence number it (and its sibling fragments) will use.
+        var lastSeq: UInt64
+        /// The user-stream state number it carries (2^64-1 for shutdown).
+        var userNum: UInt64
+        /// The host state it acknowledges.
+        var ackNum: UInt64
+        /// User events in the state it carries.
+        var eventCount: Int
+    }
+    /// Consulted before anything is sealed; false = send nothing, now or later.
+    var sendGate: ((SendPlan) -> Bool)?
+    private(set) var sendBlocked = false
+    /// New user-stream states get at least this number (a resumed session continues
+    /// above every number an earlier process may have used).
+    private var minNextNum: UInt64 = 0
 
     // User stream (what we send)
     private var events: [UserInstruction] = []   // one keystroke byte or one resize per entry
@@ -193,6 +215,58 @@ final class MoshSession {
         lastAckedRoundTrip = now
     }
 
+    // MARK: Resuming (the reasoning is in Resume.swift)
+
+    /// What a later process needs to continue both streams of this session.
+    struct Snapshot: Codable, Equatable {
+        /// No datagram with this sequence number or a higher one has been sent.
+        var nextSeq: UInt64
+        var expectedSeq: UInt64
+        /// The newest user state the server has acknowledged (it holds it: it is our
+        /// throwaway_num), and every user event after it, acked or not.
+        var ackedUserNum: UInt64
+        var events: Data
+        /// The highest user-state number sent.
+        var lastUserNum: UInt64
+        /// The newest host state applied (what we ack).
+        var remoteNum: UInt64
+        var datagramBudget: Int
+    }
+
+    /// Call only once nothing more will be sent (the session is frozen).
+    func snapshot() -> Snapshot {
+        let start = max(0, outgoing[0].eventCount - eventsBase)
+        let pending = start < events.count ? Array(events[start...]) : []
+        return Snapshot(nextSeq: nextSeq, expectedSeq: expectedSeq, ackedUserNum: outgoing[0].num,
+                        events: UserMessage.encode(pending), lastUserNum: outgoing[outgoing.count - 1].num,
+                        remoteNum: remoteNum, datagramBudget: datagramBudget)
+    }
+
+    /// Continues a session from `snapshot`, with sequence and user-state numbers at or above
+    /// the given floors (and above anything the snapshot says was used).
+    convenience init(key: MoshKey, now: UInt64, restoring snapshot: Snapshot, sequenceFloor: UInt64,
+                     userStateFloor: UInt64) throws {
+        try self.init(key: key, now: now)
+        nextSeq = max(snapshot.nextSeq, sequenceFloor)
+        expectedSeq = snapshot.expectedSeq
+        outgoing = [OutgoingState(num: snapshot.ackedUserNum, timestamp: now, eventCount: 0)]
+        for instruction in try UserMessage.decode(snapshot.events) {
+            switch instruction {
+            case .keystroke(let bytes): for byte in bytes { events.append(.keystroke(Data([byte]))) }
+            case .resize: events.append(instruction)
+            }
+        }
+        minNextNum = max(snapshot.lastUserNum &+ 1, userStateFloor)
+        remoteNum = snapshot.remoteNum
+        ackNum = snapshot.remoteNum
+        datagramBudget = snapshot.datagramBudget
+        // Retransmit at the frame rate while waiting for the server's first answer.
+        lastNewHostState = now
+    }
+
+    /// User events held (acked or not) since the newest state the server acknowledged.
+    var eventCount: Int { totalEvents }
+
     // MARK: Input from the app
 
     func queueKeystrokes(_ bytes: Data) {
@@ -213,7 +287,8 @@ final class MoshSession {
 
     var shutdownAcknowledged: Bool { outgoing.first?.num == Self.shutdownNum }
     /// The user-stream state number that newly queued input will travel in.
-    var nextUserStateNum: UInt64 { outgoing[outgoing.count - 1].num &+ 1 }
+    var nextUserStateNum: UInt64 { freshNum }
+    private var freshNum: UInt64 { max(outgoing[outgoing.count - 1].num &+ 1, minNextNum) }
     /// The newest of our states the server has acknowledged.
     var userStateAcked: UInt64 { outgoing[0].num }
     /// Last time a datagram from the server acknowledged one of our states.
@@ -299,6 +374,7 @@ final class MoshSession {
             stats.versionMismatches += 1
             return output
         }
+        output.throwaway = instruction.throwawayNum
 
         processAck(instruction.ackNum)
         lastAckedRoundTrip = max(lastAckedRoundTrip, outgoing[0].timestamp)
@@ -429,7 +505,7 @@ final class MoshSession {
 
     private func sendBareInstruction(now: UInt64) -> [Data] {
         let oldNum = outgoing[peerHolds].num
-        let newNum = shutdownInProgress ? Self.shutdownNum : outgoing[outgoing.count - 1].num &+ 1
+        let newNum = shutdownInProgress ? Self.shutdownNum : freshNum
         remember(OutgoingState(num: newNum, timestamp: now, eventCount: totalEvents))
         let out = sendInstruction(diff: Data(), oldNum: oldNum, newNum: newNum, now: now)
         stats.heartbeatsSent += 1
@@ -442,7 +518,7 @@ final class MoshSession {
         let oldNum = outgoing[peerHolds].num
         let current = totalEvents
         let diff = UserMessage.encode(coalesced(from: outgoing[peerHolds].eventCount))
-        var newNum = current == outgoing[outgoing.count - 1].eventCount ? outgoing[outgoing.count - 1].num : outgoing[outgoing.count - 1].num &+ 1
+        var newNum = current == outgoing[outgoing.count - 1].eventCount ? outgoing[outgoing.count - 1].num : freshNum
         if shutdownInProgress { newNum = Self.shutdownNum }
         if newNum == outgoing[outgoing.count - 1].num {
             outgoing[outgoing.count - 1].timestamp = now
@@ -485,12 +561,19 @@ final class MoshSession {
             protocolVersion: Self.protocolVersion, oldNum: oldNum, newNum: newNum, ackNum: ackNum,
             throwawayNum: outgoing[0].num, diff: diff, chaff: chaff
         )
-        if newNum == Self.shutdownNum { shutdownTries += 1 }
         // compress() only fails on allocation failure.
         let payload = (try? Zlib.compress(instruction.encoded())) ?? Data()
-        nextFragmentID += 1
-        let datagrams = Fragment.split(payload, id: nextFragmentID, maxContents: maxFragmentContents)
-            .map { seal($0.encoded, now: now) }
+        let fragments = Fragment.split(payload, id: nextSeq, maxContents: maxFragmentContents)
+        if let gate = sendGate {
+            let plan = SendPlan(lastSeq: nextSeq + UInt64(fragments.count) - 1, userNum: newNum, ackNum: ackNum,
+                                eventCount: outgoing.first { $0.num == newNum }?.eventCount ?? totalEvents)
+            guard !sendBlocked, gate(plan) else {
+                sendBlocked = true
+                return []
+            }
+        }
+        if newNum == Self.shutdownNum { shutdownTries += 1 }
+        let datagrams = fragments.map { seal($0.encoded, now: now) }
         lastAckSent = ackNum
         ackOwed = false
         stats.datagramsSent += datagrams.count

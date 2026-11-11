@@ -8,6 +8,14 @@ import SwiftTerm
 /// the byte log the fake program printed, so a diff from any state is just the log
 /// suffix since that state (plus echo ack and resize), which is exactly applicable to
 /// that state's screen.
+///
+/// For resumed sessions it also behaves like mosh-server in these respects (see
+/// Resume.swift for the facts): it keeps sent states the way mosh does (the acked one and
+/// those right after it survive a silence), stops sending 40 s after it last heard from the
+/// client and follows the client to a new address only on an in-sequence datagram, exits
+/// after `networkTimeout` without a new user state, and records the two things a resumed
+/// client must never do: send a user state that does not extend the one it processed last
+/// (mosh-server asserts), or reuse a state number with other content (it would be ignored).
 final class FakeMoshServer {
     struct Stats {
         var diffsSent = 0
@@ -22,6 +30,21 @@ final class FakeMoshServer {
     private(set) var stats = Stats()
     /// While true the server neither sends nor reads (like SIGSTOP).
     var paused = false
+    /// The process has exited (killed, or its network timeout): nothing in, nothing out.
+    private(set) var exited = false
+    /// MOSH_SERVER_NETWORK_TMOUT, in ms.
+    var networkTimeout: UInt64?
+    /// Where replies go: the source of the newest in-sequence datagram.
+    private(set) var clientAddress = 0
+    private var lastHeard: UInt64
+    private var lastNewUserState: UInt64
+    /// mosh-server would have aborted (assert) on a user state that does not extend the last.
+    private(set) var prefixViolations = 0
+    /// A state number it already held arrived again with other content (it is ignored).
+    private(set) var numberReuses = 0
+    static let detachAfter: UInt64 = 40_000
+
+    func kill() { exited = true }
 
     // Datagram layer
     private var seq: UInt64 = 0
@@ -37,7 +60,8 @@ final class FakeMoshServer {
     // User stream (received)
     private var userStates: [UInt64: Int] = [0: 0]
     private(set) var userNum: UInt64 = 0
-    private var userEventCount = 0
+    /// The events of the newest state processed (every held state is a prefix of it).
+    private var processed: [UserInstruction] = []
     private var inputHistory: [(num: UInt64, at: UInt64)] = []
     private var ackOwedSince: UInt64?
     private(set) var clientShutdown = false
@@ -65,15 +89,19 @@ final class FakeMoshServer {
         app = FakeShell(cols: cols, rows: rows)
         sent = [HostState(num: 0, logLength: 0, echoAck: 0, size: (cols, rows), timestamp: now)]
         nextHeartbeat = now + 3000
+        lastHeard = now
+        lastNewUserState = now
         appendOutput(app.start(), now: now)
     }
 
     // MARK: Receive
 
-    func receive(_ datagram: Data, now: UInt64) {
-        guard !paused, let packet = try? codec.open(datagram), packet.direction == .toServer else { return }
+    func receive(_ datagram: Data, now: UInt64, from address: Int = 0) {
+        guard !paused, !exited, let packet = try? codec.open(datagram), packet.direction == .toServer else { return }
         if packet.seq >= expectedSeq {
             expectedSeq = packet.seq + 1
+            clientAddress = address
+            lastHeard = now
             if packet.timestamp != Packet.noTimestamp {
                 heldTimestamp = packet.timestamp
                 heldAt = now
@@ -94,24 +122,34 @@ final class FakeMoshServer {
         if let index = sent.firstIndex(where: { $0.num == instruction.ackNum }) {
             sent.removeFirst(index)
         }
-        if instruction.newNum == userNum {
-            ackOwedSince = ackOwedSince ?? now
+        // Expand coalesced keystrokes into single events to count like the client does.
+        var flat: [UserInstruction] = []
+        if let events = try? UserMessage.decode(instruction.diff) {
+            for event in events {
+                if case .keystroke(let keys) = event { for b in keys { flat.append(.keystroke(Data([b]))) } } else { flat.append(event) }
+            }
+        }
+        let content = userStates[instruction.oldNum].map { Array(processed.prefix($0)) + flat }
+        if let known = userStates[instruction.newNum] {
+            // Already held: ignored, whatever it carries.
+            if let content, content != Array(processed.prefix(known)) { numberReuses += 1 }
+            if instruction.newNum == userNum { ackOwedSince = ackOwedSince ?? now }
             return
         }
-        guard instruction.newNum > userNum, let oldCount = userStates[instruction.oldNum],
-              let events = try? UserMessage.decode(instruction.diff) else {
+        guard instruction.newNum > userNum, let content else {
             stats.userDiffsSkipped += 1
             return
         }
-        // Expand coalesced keystrokes into single events to count like the client does.
-        var flat: [UserInstruction] = []
-        for event in events {
-            if case .keystroke(let keys) = event { for b in keys { flat.append(.keystroke(Data([b]))) } } else { flat.append(event) }
+        guard content.count >= processed.count, Array(content.prefix(processed.count)) == processed else {
+            // mosh-server's UserStream::diff_from asserts here.
+            prefixViolations += 1
+            exited = true
+            return
         }
-        let newCount = oldCount + flat.count
-        let fresh = newCount > userEventCount ? Array(flat.suffix(newCount - userEventCount)) : []
-        userEventCount = max(userEventCount, newCount)
-        userStates[instruction.newNum] = newCount
+        let fresh = Array(content[processed.count...])
+        processed = content
+        lastNewUserState = now
+        userStates[instruction.newNum] = content.count
         userStates = userStates.filter { $0.key >= instruction.throwawayNum }
         userNum = instruction.newNum
         stats.userStatesApplied += 1
@@ -149,7 +187,13 @@ final class FakeMoshServer {
     }
 
     func tick(now: UInt64) -> [Data] {
-        guard !paused else { return [] }
+        guard !paused, !exited else { return [] }
+        if let timeout = networkTimeout, now >= lastNewUserState + timeout {
+            exited = true
+            return []
+        }
+        // Detached: nothing is sent until the client is heard again.
+        guard now <= lastHeard + Self.detachAfter else { return [] }
         appendOutput(app.tick(now: now), now: now)
         // Echo ack: newest input state received at least 50 ms ago.
         if let newest = inputHistory.last(where: { $0.at + 50 <= now }), newest.num > echoAck {
@@ -177,7 +221,10 @@ final class FakeMoshServer {
     }
 
     func nextWake(now: UInt64) -> UInt64 {
-        var next = nextHeartbeat
+        if exited { return .max }
+        let timeoutAt = networkTimeout.map { lastNewUserState + $0 } ?? .max
+        if now > lastHeard + Self.detachAfter { return max(timeoutAt, now + 1) }
+        var next = min(nextHeartbeat, lastHeard + Self.detachAfter + 1, timeoutAt)
         if let owed = ackOwedSince { next = min(next, owed + 100) }
         if let at = inputHistory.first(where: { $0.num > echoAck })?.at { next = min(next, at + 50) }
         if !Self.same(stateContents(), assumedState(now: now)) {
@@ -232,7 +279,7 @@ final class FakeMoshServer {
             sent[sent.count - 1].timestamp = now
         } else {
             sent.append(HostState(num: newNum, logLength: log.count, echoAck: echoAck, size: size, timestamp: now))
-            if sent.count > 32 { sent.remove(at: sent.count / 2) }
+            if sent.count > 32 { sent.remove(at: sent.count - 16) }
         }
         stats.diffsSent += 1
         changedAt = nil
@@ -243,7 +290,7 @@ final class FakeMoshServer {
         let last = sent[sent.count - 1]
         let newNum = last.num + 1
         sent.append(HostState(num: newNum, logLength: last.logLength, echoAck: last.echoAck, size: last.size, timestamp: now))
-        if sent.count > 32 { sent.remove(at: sent.count / 2) }
+        if sent.count > 32 { sent.remove(at: sent.count - 16) }
         return sendInstruction(old: assumedState(now: now).num, new: newNum, diff: Data(), now: now)
     }
 

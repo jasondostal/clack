@@ -408,6 +408,22 @@ final class FakeShell {
             return (1...max(n, 1)).map { "line \($0)\r\n" }.joined() + newPrompt()
         case "echo"?:
             return words.dropFirst().joined(separator: " ") + "\r\n" + newPrompt()
+        case "colors"?:
+            // N rows of words in every kind of colour and style, filling the width.
+            let n = words.count > 1 ? Int(words[1]) ?? 1 : 1
+            var s = ""
+            for row in 0..<max(n, 1) {
+                var col = 0, i = row
+                while col + 7 < cols {
+                    let sgr = ["1;3\(i % 8)", "38;5;\(i % 256);48;5;\((i * 7) % 256)", "4;38;2;\(i % 256);\((i * 3) % 256);90",
+                               "7", "3;9;35", "0"][i % 6]
+                    s += "\u{1b}[\(sgr)mw\(String(format: "%05d", i))\u{1b}[0m "
+                    col += 7
+                    i += 1
+                }
+                s += "\r\n"
+            }
+            return s + newPrompt()
         case "clear"?:
             return "\u{1b}[H\u{1b}[2J" + newPrompt()
         case nil:

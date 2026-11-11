@@ -214,13 +214,81 @@ final class HostScreens {
         while at != baseNum, let entry = tree[at] { ancestry.append(at); at = entry.parent }
         ancestry.reverse()
         let target = ancestry[max(0, ancestry.count - Self.maxHeld / 2)]
+        let before = Set(tree.keys)
         forget(before: target)
         if tree.count > Self.maxHeld {
             // Siblings pile up only if throwaway never moves; keep the newest ones.
             for key in tree.keys.sorted().prefix(tree.count - Self.maxHeld) where key != newest { tree.removeValue(forKey: key) }
             prune()
         }
+        if let dropped = before.subtracting(tree.keys).subtracting([baseNum]).max() { trimmedUpTo = max(trimmedUpTo, dropped) }
     }
+
+    /// The newest state dropped to keep the tree small although the server had not said
+    /// it would not refer to it again (0: none). A snapshot holds every state the server
+    /// may diff against only while this is below the server's throwaway_num.
+    private(set) var trimmedUpTo: UInt64 = 0
+
+    // MARK: Resuming (see Resume.swift)
+
+    struct Snapshot: Codable, Equatable {
+        struct Entry: Codable, Equatable {
+            var num: UInt64
+            var parent: UInt64
+            /// HostMessage encoding.
+            var host: Data
+        }
+        /// The base state's terminal size, number, and the bytes that turn a blank terminal
+        /// into it (cells, wraps, modes, cursor, pen).
+        var cols: Int
+        var rows: Int
+        var baseNum: UInt64
+        var base: Data
+        var tree: [Entry]
+        var newest: UInt64
+    }
+
+    func snapshot() -> Snapshot {
+        let blank = Self.makeTerminal(cols: base.cols, rows: base.rows, delegate: delegate)
+        let bytes = Self.repairBytes(from: blank, TerminalModes(), to: base, baseModes)
+        let entries = tree.keys.sorted().map { num in
+            Snapshot.Entry(num: num, parent: tree[num]!.parent, host: HostMessage.encode(tree[num]!.host))
+        }
+        return Snapshot(cols: base.cols, rows: base.rows, baseNum: baseNum, base: bytes, tree: entries, newest: newest)
+    }
+
+    /// Resets any terminal that only ever received mosh output (or a fresh one) to a blank
+    /// screen in the default modes, ready for repair bytes from a blank terminal.
+    static let resetForRestore: Data = {
+        let modes = TerminalModes.tracked.subtracting([25]).sorted().map { "\u{1b}[?\($0)l" }.joined()
+        return Data(("\u{1b}[0m\u{1b}[r\u{1b}[H\u{1b}[2J" + modes + "\u{1b}[?25h\u{1b}]0;\u{07}").utf8)
+    }()
+
+    /// The held states of `snapshot`, with the app's terminal `cols` x `rows`. The app gets
+    /// `restoreBytes`: they take its terminal (fresh, or one that only showed mosh output)
+    /// to the newest state; our display is fed the same.
+    init(restoring snapshot: Snapshot, cols: Int, rows: Int) throws {
+        holdOlderStates = true
+        display = Self.makeTerminal(cols: cols, rows: rows, delegate: delegate)
+        base = Self.makeTerminal(cols: snapshot.cols, rows: snapshot.rows, delegate: delegate)
+        Self.feed(base, &baseModes, snapshot.base)
+        baseNum = snapshot.baseNum
+        for entry in snapshot.tree {
+            tree[entry.num] = (entry.parent, try HostMessage.decode(entry.host))
+        }
+        newest = snapshot.newest
+        guard newest == baseNum || tree[newest] != nil else { throw ResumeSnapshotError.inconsistent("newest state not held") }
+        var (exact, exactModes) = clone(base, baseModes)
+        for step in path(to: newest) { Self.apply(step, to: exact, &exactModes) }
+        Self.feed(display, &displayModes, Self.resetForRestore)
+        let repair = Self.repairBytes(from: display, displayModes, to: exact, exactModes)
+        Self.feed(display, &displayModes, repair)
+        restoreBytes = Self.resetForRestore + repair
+        displayTrusted = exact.cols == cols && exact.rows == rows
+    }
+
+    /// What to feed the app's terminal first after a restore (empty otherwise).
+    private(set) var restoreBytes = Data()
 
     private static func apply(_ host: [HostInstruction], to terminal: Terminal, _ modes: inout TerminalModes) {
         for instruction in host {
