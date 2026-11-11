@@ -71,6 +71,15 @@ struct MoshLaunchRequest: Sendable {
     /// A command line for the remote login shell.
     var command: String
     var timeout: Double
+    /// Run the SSH leg through this jump host (nil = `SSHJumpHost.current`, usually direct).
+    var jumpHost: SSHJumpHost? = nil
+
+    /// The SSH options for the leg: the defaults, through `jumpHost` if set.
+    var sshOptions: SSHOptions {
+        var options = SSHOptions.default
+        options.jumpHost = jumpHost
+        return options
+    }
 }
 
 struct MoshLaunchReply: Sendable {
@@ -98,7 +107,8 @@ struct PTYScrapeLauncher: MoshServerLauncher {
         profile.startupCommand = Self.command(wrapping: request.command)
         let ssh = try await SSHTransport.connect(
             host: profile, credential: request.credential, size: request.size,
-            knownHostKey: request.knownHostKey, validateHostKey: request.validateHostKey
+            knownHostKey: request.knownHostKey, validateHostKey: request.validateHostKey,
+            options: request.sshOptions
         )
         let collected = OutputCollector()
         let reader = Task {
@@ -135,7 +145,7 @@ struct ExecLauncher: MoshServerLauncher {
         let result = try await SSHCommand.run(
             host: request.host, credential: request.credential,
             knownHostKey: request.knownHostKey, validateHostKey: request.validateHostKey,
-            command: request.command, timeout: request.timeout
+            command: request.command, timeout: request.timeout, options: request.sshOptions
         )
         let text = String(decoding: result.stdout, as: UTF8.self)
             + "\n" + String(decoding: result.stderr, as: UTF8.self)
@@ -204,12 +214,14 @@ enum MoshBootstrap {
     static func run(
         host: HostProfile, credential: Credential, size: TerminalSize,
         knownHostKey: HostKey?, validateHostKey: @escaping HostKeyValidator,
-        options: MoshServerOptions, timeout: Double = 30, launcher: MoshServerLauncher = MoshBootstrap.launcher
+        options: MoshServerOptions, timeout: Double = 30, launcher: MoshServerLauncher = MoshBootstrap.launcher,
+        jumpHost: SSHJumpHost? = nil
     ) async throws -> MoshConnectInfo {
         let request = MoshLaunchRequest(
             host: host, credential: credential, size: size, knownHostKey: knownHostKey,
             validateHostKey: validateHostKey,
-            command: command(options: options, startupCommand: host.startupCommand), timeout: timeout
+            command: command(options: options, startupCommand: host.startupCommand), timeout: timeout,
+            jumpHost: jumpHost
         )
         let reply = try await launcher.launch(request)
         guard var info = parse(reply.output) else {
