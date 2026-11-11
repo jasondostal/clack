@@ -256,5 +256,29 @@ done
 # The permission question appears only when the switch is turned on (once per install,
 # so it goes last and in one palette).
 P=a shoot bell-permission -debugSettings YES -debugSettingsSection bell -debugBellNotify YES
+
+# --- Open sessions: several at once, the session chip and menu, the hosts strip ---
+# Saved sample hosts on the demo transport (-debugDemoHosts, no network), three open
+# at once; nas asks a host key question while off screen (the chip's badge, the menu's
+# "Needs you"). See Clack/Sources/OpenSessions/SessionLaunchOptions.swift.
+xcrun simctl status_bar "$DEVICE" override --time 9:41 --batteryState charged --batteryLevel 100 >/dev/null 2>&1 || true
+OPEN3=(-debugSampleHosts YES -debugDemoHosts YES -debugOpenSessions 'build box,nas,pi' -debugAttention nas)
+for P in $PALETTES; do
+    # The session bar: chip (health, name, badge) left of the island, keys right.
+    SETTLE=6 shoot sessions-bar "${OPEN3[@]}" -debugShowSession 'build box'
+    SETTLE=6 shoot sessions-bar-landscape "${OPEN3[@]}" -debugShowSession 'build box' -debugOrientation landscape
+    # The session menu: every open session, Hosts, Files, New session, End session.
+    SETTLE=6 shoot sessions-menu "${OPEN3[@]}" -debugShowSession 'build box' -debugSessionMenu YES
+    SETTLE=6 shoot sessions-menu-landscape "${OPEN3[@]}" -debugShowSession 'build box' -debugSessionMenu YES -debugOrientation landscape
+    SETTLE=6 shoot sessions-menu-xl "${OPEN3[@]}" -debugShowSession 'build box' -debugSessionMenu YES "${XL[@]}"
+    # Ending a live session asks first.
+    SETTLE=6 shoot sessions-end-confirm "${OPEN3[@]}" -debugShowSession 'build box' -debugSessionMenu YES -debugEndSession YES
+    # The hosts screen with sessions open: the strip (previews, status, X) and OPEN pills.
+    SETTLE=7 shoot sessions-hosts "${OPEN3[@]}" -debugShowSession hosts
+    SETTLE=7 shoot sessions-hosts-landscape "${OPEN3[@]}" -debugShowSession hosts -debugOrientation landscape
+    SETTLE=7 shoot sessions-hosts-xl "${OPEN3[@]}" -debugShowSession hosts "${XL[@]}"
+    # An SSH session closed when the background grace ran out, with Reconnect.
+    SETTLE=7 shoot sessions-closed-background -debugSampleHosts YES -debugDemoHosts YES -debugOpenSessions 'nas' -debugGraceExpireAfter 4
+done
 xcrun simctl terminate "$DEVICE" "$BUNDLE" >/dev/null 2>&1 || true
 xcrun simctl status_bar "$DEVICE" clear >/dev/null 2>&1 || true

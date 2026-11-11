@@ -5,6 +5,10 @@ import SwiftUI
 /// `TerminalTransport`), never SSH, so any transport can be dropped in.
 struct TerminalScreen: View {
     @ObservedObject var session: TerminalSession
+    /// The session's terminal view and its controls (kept while the session is open).
+    let terminal: TerminalHost
+    /// The terminal's handle (paste, links, the pinch readout, keyboard): `terminal.controls`.
+    @ObservedObject var controls: TerminalControls
     /// Shown in the bar: "ssh", "mosh", "demo".
     var carrierLabel: String?
     /// user@host:port, under the title on the cards.
@@ -15,14 +19,26 @@ struct TerminalScreen: View {
     var inputEnabled = true
     /// The buttons of the card shown when a suspended session can't be resumed.
     var resumeActions: ResumeActions? = nil
+    /// Why the session ended, when it wasn't the server or the network (the ended card).
+    var endedNote: EndedNote? = nil
+    /// Other open sessions waiting for the user (a badge on the session chip).
+    var othersNeedingAttention = 0
+    /// The session chip (left of the bar): opens the session menu.
+    var onMenu: () -> Void = {}
+    /// Back to the hosts screen, the session still running (the landscape bar's key;
+    /// in portrait it is in the session menu).
+    var onHosts: (() -> Void)? = nil
     /// Opens Files for this session, given the terminal's working directory (OSC 7).
     /// nil: no Files key.
     var onFiles: ((_ workingDirectory: String?) -> Void)? = nil
+    /// A swipe along the bar: the next (true) or previous open session.
+    var onSwipe: ((_ forward: Bool) -> Void)? = nil
+    /// The session is over and the user is done with it (Cancel while connecting, Close
+    /// on the ended card).
     var onClose: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.palette) private var p
-    @StateObject private var controls = TerminalControls()
     @StateObject private var snippetPicker = SnippetPicker()
     /// Paste or link waiting for an answer.
     @State private var confirmation: ConfirmationRequest?
@@ -37,14 +53,7 @@ struct TerminalScreen: View {
         return true
     }
 
-    private var health: LinkHealth.State {
-        switch session.state {
-        case .idle, .connecting: return .connecting
-        case .running: return session.stalledSince == nil ? .live : .stalled
-        case .suspended, .resuming: return .reconnecting
-        case .ended(let failure): return failure == nil ? .ended : .failed
-        }
-    }
+    private var health: LinkHealth.State { LinkHealth.state(of: session) }
 
     var body: some View {
         GeometryReader { geometry in
@@ -59,8 +68,7 @@ struct TerminalScreen: View {
                 } else {
                     bar
                 }
-                TerminalViewRepresentable(session: session, controls: controls, wantsKeyboard: wantsKeyboard,
-                                          hideKeyInRow: hideKeyInRow)
+                TerminalViewRepresentable(host: terminal, wantsKeyboard: wantsKeyboard, hideKeyInRow: hideKeyInRow)
                     .padding(.horizontal, 3)
                     .overlay(alignment: .top) { linkBanner }
                     .overlay(alignment: .top) { reconnectingBanner }
@@ -145,33 +153,80 @@ struct TerminalScreen: View {
 
     // MARK: Bar
 
-    private var closeButton: some View {
-        Button {
-            session.disconnect()
-            onClose()
-        } label: {
-            Image(systemName: "xmark")
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(p.textSecondary.color)
-                .frame(width: 26, height: 26)
-                .background(Circle().fill(p.surface.color))
-                .frame(width: 40, height: 40)
-                .contentShape(Rectangle())
+    /// The session chip: link health, the session's name (truncating) and a chevron, on a
+    /// raised capsule; a numbered badge when other sessions need the user. Opens the
+    /// session menu (switch, hosts, Files, new session, end).
+    private var sessionChip: some View {
+        Button(action: onMenu) {
+            HStack(spacing: 5) {
+                LinkHealthGlyph(state: health)
+                    .fixedSize()
+                Text(session.title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(p.text.color)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(p.textSecondary.color)
+                    .fixedSize()
+            }
+            .padding(.leading, 6)
+            .padding(.trailing, 8)
+            .frame(height: 28)
+            .background(Capsule().fill(p.surface.color))
+            .overlay(Capsule().strokeBorder(p.stroke.color, lineWidth: 1))
+            // On the corner, like a notification badge, so the name keeps its room.
+            .overlay(alignment: .topTrailing) {
+                if othersNeedingAttention > 0 {
+                    AttentionBadge(count: othersNeedingAttention)
+                        .fixedSize()
+                        .offset(x: 5, y: -4)
+                }
+            }
+            .frame(height: 40)
+            .contentShape(Rectangle())
         }
-        .accessibilityLabel("Close session")
+        .buttonStyle(PressDimStyle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(chipLabel)
+        .accessibilityHint("Switch sessions, go back to your hosts, Files, or end this session")
+        .accessibilityAddTraits(.isButton)
     }
 
-    private var healthGlyph: some View {
-        LinkHealthGlyph(state: health)
+    private var chipLabel: String {
+        var label = session.title + ", " + health.spoken
+        if let carrierLabel { label += ", over " + carrierLabel }
+        if othersNeedingAttention > 0 {
+            label += othersNeedingAttention == 1 ? ", another session needs you"
+                                                 : ", \(othersNeedingAttention) other sessions need you"
+        }
+        return label
     }
 
-    private var titleText: some View {
-        Text(session.title)
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(p.text.color)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .layoutPriority(-1)
+    /// Back to the hosts screen; the session keeps running (landscape bar).
+    @ViewBuilder private var hostsButton: some View {
+        if let onHosts {
+            Button(action: onHosts) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(p.textSecondary.color)
+                    .frame(width: 36, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Hosts")
+            .accessibilityHint("Goes back to your hosts. This session keeps running.")
+        }
+    }
+
+    /// A swipe along the bar moves to the next or previous open session.
+    private var barSwipe: some Gesture {
+        DragGesture(minimumDistance: 24)
+            .onEnded { value in
+                let dx = value.translation.width, dy = value.translation.height
+                guard abs(dx) > 60, abs(dx) > abs(dy) * 1.5 else { return }
+                onSwipe?(dx < 0)
+            }
     }
 
     /// Paste from the clipboard (the system paste control: no "allow paste?" prompt).
@@ -258,14 +313,15 @@ struct TerminalScreen: View {
         }
     }
 
-    /// Landscape (and phones without a notch): one slim row above the terminal.
+    /// Landscape (and phones without a notch): one slim row above the terminal. Room for
+    /// the hosts key, the carrier and Files beside the chip.
     private var bar: some View {
         HStack(spacing: Space.s) {
-            closeButton
-            filesButton
-            healthGlyph
-            titleText
+            hostsButton
+            sessionChip
+                .layoutPriority(1)
             carrierBadge
+            filesButton
             Spacer(minLength: 0)
             snippetsKey()
             pasteButton()
@@ -274,13 +330,16 @@ struct TerminalScreen: View {
         }
         .padding(.horizontal, 4)
         .frame(height: 32)
+        .contentShape(Rectangle())
+        .simultaneousGesture(barSwipe)
         // The bar has a fixed height (and in portrait, the space beside the island).
         .dynamicTypeSize(...DynamicTypeSize.large)
         .background(p.terminal.background.color.ignoresSafeArea(edges: [.top, .horizontal]))
     }
 
-    /// Portrait with a notch / island: close, health and carrier left of the island,
-    /// the title right of it.
+    /// Portrait with a notch / island: the session chip left of the island (its name
+    /// truncating to fit), the keys right of it. Hosts, Files, another session and End
+    /// are in the menu the chip opens.
     private func earBar(height: CGFloat, width: CGFloat) -> some View {
         // The island (or notch) is about 126 pt wide, centred; keep 10 pt clear of it.
         let earWidth = max(60, (width - 126) / 2 - 10)
@@ -288,29 +347,13 @@ struct TerminalScreen: View {
         let edge: CGFloat = 14
         let key = earKeyWidth(earWidth: earWidth - edge)
         return HStack(spacing: 0) {
-            // With the keyboard key up here, the right ear holds three keys, so the
-            // title moves left in place of the carrier badge (the bolt, the cards and
-            // the landscape bar still say which carrier).
-            HStack(spacing: 6) {
-                closeButton
-                filesButton
-                healthGlyph
-                // With the Files key here too, what follows the glyph shows only if it
-                // fits whole (the right ear is full of keys).
-                ViewThatFits(in: .horizontal) {
-                    if hideKeyInRow {
-                        carrierBadge
-                    } else {
-                        titleText.accessibilityLabel(session.title + (carrierLabel.map { ", over " + $0 } ?? ""))
-                    }
-                    if onFiles != nil { Color.clear.frame(width: 0, height: 0) }
-                }
+            HStack(spacing: 0) {
+                sessionChip
                 Spacer(minLength: 0)
             }
             .frame(width: earWidth - edge, alignment: .leading)
             Spacer(minLength: 0)
             HStack(spacing: 0) {
-                if hideKeyInRow { titleText }
                 Spacer(minLength: 0)
                 snippetsKey(width: key)
                 pasteButton(width: key)
@@ -325,6 +368,8 @@ struct TerminalScreen: View {
         .padding(.bottom, max(0, height - 60))
         .frame(height: height)
         .background(p.terminal.background.color)
+        .contentShape(Rectangle())
+        .simultaneousGesture(barSwipe)
         .dynamicTypeSize(...DynamicTypeSize.large)
     }
 
@@ -397,7 +442,7 @@ struct TerminalScreen: View {
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         case .ended(let failure):
-            EndedCard(title: session.title, endpoint: endpoint, failure: failure,
+            EndedCard(title: session.title, endpoint: endpoint, failure: failure, note: endedNote,
                       ran: session.lastRunDuration,
                       reconnect: { session.reconnect() }, back: onClose)
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -406,6 +451,17 @@ struct TerminalScreen: View {
 }
 
 enum LinkHealth {
+    /// The glyph for a session's state.
+    @MainActor
+    static func state(of session: TerminalSession) -> State {
+        switch session.state {
+        case .idle, .connecting: return .connecting
+        case .running: return session.stalledSince == nil ? .live : .stalled
+        case .suspended, .resuming: return .reconnecting
+        case .ended(let failure): return failure == nil ? .ended : .failed
+        }
+    }
+
     /// What the bar's glyph shows. Each state has its own shape, not only its colour.
     enum State: Equatable {
         case connecting, live, stalled, reconnecting, ended, failed
@@ -569,28 +625,45 @@ private struct CardTitle: View {
     }
 }
 
-/// The session is over: why, for how long it ran, and the two ways on.
+/// Why a session ended when it wasn't the server or the network saying so.
+struct EndedNote: Equatable {
+    var title: String
+    var message: String
+    var symbol: String
+
+    /// An SSH session closed by the app as iOS was about to suspend it.
+    static let closedInBackground = EndedNote(
+        title: "Closed in the background",
+        message: "iOS pauses Clack soon after you switch away, and an SSH connection can't live through that, so Clack closed this one cleanly rather than leave it looking alive. Reconnect logs in again and runs the host's startup command, so tmux or screen picks up where you were. Mosh sessions survive this.",
+        symbol: "moon.zzz")
+}
+
+/// The session is over: why, for how long it ran, and the two ways on (close it, or log
+/// in again in the same terminal).
 private struct EndedCard: View {
     @Environment(\.palette) private var p
     let title: String
     let endpoint: String?
     let failure: String?
+    var note: EndedNote? = nil
     let ran: TimeInterval?
     let reconnect: () -> Void
     let back: () -> Void
 
     private var endedTitle: some View {
         Label {
-            Text(failure == nil ? "Session ended" : "Connection failed")
+            Text(note?.title ?? (failure == nil ? "Session ended" : "Connection failed"))
         } icon: {
-            if failure == nil {
+            if let note {
+                Image(systemName: note.symbol).foregroundStyle(p.textSecondary.color)
+            } else if failure == nil {
                 RoundedRectangle(cornerRadius: 2).fill(p.textSecondary.color).frame(width: 11, height: 11)
             } else {
                 Image(systemName: "xmark.octagon.fill").foregroundStyle(p.error.color)
             }
         }
         .font(.headline)
-        .foregroundStyle(failure == nil ? p.text.color : p.error.color)
+        .foregroundStyle(failure == nil || note != nil ? p.text.color : p.error.color)
     }
 
     @ViewBuilder private var ranText: some View {
@@ -615,7 +688,15 @@ private struct EndedCard: View {
                     .foregroundStyle(p.textSecondary.color)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                if let failure {
+                if let note {
+                    Text(note.message)
+                        .font(.footnote)
+                        .foregroundStyle(p.text.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(Space.m)
+                        .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(p.canvas.color))
+                } else if let failure {
                     Text(failure)
                         .font(Typeface.mono(13, relativeTo: .footnote))
                         .foregroundStyle(p.text.color)
@@ -626,10 +707,12 @@ private struct EndedCard: View {
                         .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(p.canvas.color))
                 }
                 AdaptiveStack {
+                    // Close: the session is over, so it leaves the open sessions too.
                     Button(action: back) {
-                        Label("Hosts", systemImage: "chevron.left").frame(maxWidth: .infinity)
+                        Label("Close", systemImage: "xmark").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(KeycapButtonStyle(kind: .secondary))
+                    .accessibilityHint("Closes this ended session and goes back to your hosts")
                     Button(action: reconnect) {
                         Label("Reconnect", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
                     }

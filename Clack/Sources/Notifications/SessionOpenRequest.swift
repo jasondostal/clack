@@ -3,17 +3,17 @@ import Foundation
 /// "This session wants you": the hook between a bell notification and whatever presents
 /// sessions.
 ///
-/// Tapping a bell notification opens Clack and posts `SessionAttention.openRequested`
+/// Tapping a bell notification opens Clack and posts `SessionOpenRequest.openRequested`
 /// (on `NotificationCenter.default`) with the session's id under `sessionIDKey` in
 /// `userInfo`. Nothing observes it yet: today there is one session at a time, on screen
 /// as a full-screen cover, so opening the app already shows it. The multi-session
 /// presentation should observe it and bring the session whose
-/// `SessionAttention.id(for:)` matches to the front, and set `frontSessionID` to the
+/// `SessionOpenRequest.id(for:)` matches to the front, and set `frontSessionID` to the
 /// session it shows (so a bell from a session behind it notifies).
 ///
 /// Session ids live only as long as the process: a notification tapped after iOS ended
 /// the app finds no session with its id, and the app simply opens.
-enum SessionAttention {
+enum SessionOpenRequest {
     static let openRequested = Notification.Name("dev.ducktyping.clack.sessionAttention.open")
     /// `userInfo` key: the session's id, as a `UUID` in the posted notification and as
     /// its string in a bell notification's payload.

@@ -5,6 +5,9 @@ struct HostListView: View {
     @EnvironmentObject private var hosts: HostStore
     @EnvironmentObject private var activity: HostActivityStore
     @EnvironmentObject private var resume: ResumeCoordinator
+    /// The open sessions (a strip of cards at the top; a pill on their hosts' cards).
+    @EnvironmentObject private var sessions: SessionManager
+    /// Opens a session, or returns to the host's open one.
     let openSession: (SessionTarget) -> Void
     /// The panel (sheet) on screen. Owned by the root so launch options can open one.
     @Binding var panel: Panel?
@@ -13,6 +16,7 @@ struct HostListView: View {
 
     @State private var confirmation: ConfirmationRequest?
     @State private var errorMessage: String?
+    @State private var errorTitle = "Couldn't save"
     /// Reordering: cards show drag handles, a tap no longer connects.
     @State private var reordering = false
     /// Opened once the quick-connect panel has finished closing.
@@ -51,7 +55,8 @@ struct HostListView: View {
 
     var body: some View {
         Group {
-            if hosts.hosts.isEmpty && saveOffer == nil && resume.parked.isEmpty && resume.notice == nil {
+            if hosts.hosts.isEmpty && saveOffer == nil && resume.parked.isEmpty && resume.notice == nil
+                && sessions.sessions.isEmpty {
                 GeometryReader { geometry in
                     ScrollView {
                         VStack(spacing: 0) {
@@ -92,7 +97,8 @@ struct HostListView: View {
             .presentationBackground(p.canvas.color)
         }
         .confirmationPanel($confirmation)
-        .alert("Couldn't save", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+        .alert(errorTitle, isPresented: Binding(get: { errorMessage != nil },
+                                                set: { if !$0 { errorMessage = nil; errorTitle = "Couldn't save" } })) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(errorMessage ?? "")
@@ -205,6 +211,7 @@ struct HostListView: View {
                         .padding(.bottom, Space.s)
                 }
                 if !reordering {
+                    OpenSessionsStrip(manager: sessions, open: { sessions.show($0) }, end: confirmEnd)
                     suspendedSessions
                 }
             }
@@ -213,13 +220,17 @@ struct HostListView: View {
             .listRowBackground(Color.clear)
 
             ForEach(hosts.hosts) { host in
+                let open = sessions.session(for: .host(host))
                 HostCard(host: host, lastConnected: activity.lastConnected(host.id),
                          reordering: reordering,
+                         openSession: open.map(sessions.summary),
                          connect: { openSession(.host(host)) },
                          edit: { panel = .editHost(host) },
                          duplicate: { duplicate(host) },
                          delete: { confirmDelete(host) },
-                         files: { panel = .files(.host(host)) })
+                         files: { panel = .files(.host(host)) },
+                         newSession: open == nil ? nil : { openNewSession(.host(host)) },
+                         endSession: open.map { controller in { confirmEnd(controller) } })
                     .padding(.horizontal, Space.gutter)
                     .padding(.vertical, Space.xs + 1)
                     .listRowInsets(EdgeInsets())
@@ -319,6 +330,21 @@ struct HostListView: View {
         .accessibilityElement(children: .contain)
     }
 
+    /// A second session to a host that has one open.
+    private func openNewSession(_ target: SessionTarget) {
+        if sessions.open(target, newSession: true) == .full { errorTitle = "Too many sessions"; errorMessage = SessionManager.fullMessage }
+    }
+
+    /// Ending a live session asks first (it isn't on screen to see what is running); one
+    /// that has already ended closes at once.
+    private func confirmEnd(_ controller: SessionController) {
+        guard SessionManager.isLive(controller) else {
+            sessions.end(controller.id)
+            return
+        }
+        confirmation = SessionManager.endConfirmation(for: controller) { [sessions] in sessions.end(controller.id) }
+    }
+
     private func confirmDelete(_ host: HostProfile) {
         let title = host.name.isEmpty ? host.hostname : host.name
         confirmation = ConfirmationRequest(
@@ -385,12 +411,18 @@ struct HostCard: View {
     let host: HostProfile
     let lastConnected: Date?
     var reordering = false
+    /// The host's open session, if it has one: the card says so, and a tap returns to it.
+    var openSession: OpenSessionSummary? = nil
     let connect: () -> Void
     let edit: () -> Void
     let duplicate: () -> Void
     let delete: () -> Void
     /// Opens the file browser (SFTP). nil: no Files item.
     var files: (() -> Void)? = nil
+    /// A second session to this host (offered while one is open).
+    var newSession: (() -> Void)? = nil
+    /// Ends its open session.
+    var endSession: (() -> Void)? = nil
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.palette) private var p
@@ -425,8 +457,10 @@ struct HostCard: View {
             .contextMenu { menuItems(includeConnect: true) }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(accessibilityText)
-            .accessibilityHint("Connects")
+            .accessibilityHint(openSession == nil ? "Connects" : "Returns to its open session")
             .accessibilityAddTraits(.isButton)
+            .accessibilityAction(named: "New session") { newSession?() }
+            .accessibilityAction(named: "End session") { endSession?() }
             .accessibilityAction(named: "Edit", edit)
             .accessibilityAction(named: "Files") { files?() }
             .accessibilityAction(named: "Duplicate", duplicate)
@@ -435,6 +469,7 @@ struct HostCard: View {
 
     private var accessibilityText: String {
         var parts = [title, "over " + host.carrier.rawValue, endpoint]
+        if let openSession { parts.append("session open, " + openSession.status.lowercased()) }
         if let command = host.startupCommand { parts.append("runs " + command) }
         parts.append(LastConnectedText.describe(lastConnected).lowercased())
         return parts.joined(separator: ", ")
@@ -442,7 +477,20 @@ struct HostCard: View {
 
     @ViewBuilder private func menuItems(includeConnect: Bool) -> some View {
         if includeConnect {
-            Button(action: connect) { Label("Connect", systemImage: "play") }
+            if openSession != nil {
+                Button(action: connect) { Label("Return to session", systemImage: "arrow.uturn.forward") }
+            } else {
+                Button(action: connect) { Label("Connect", systemImage: "play") }
+            }
+        }
+        if let newSession {
+            Button(action: newSession) { Label("New session", systemImage: "plus.square.on.square") }
+        }
+        if let endSession {
+            Button(role: .destructive, action: endSession) {
+                Label(openSession?.isLive == false ? "Close session" : "End session", systemImage: "stop.circle")
+            }
+            Divider()
         }
         if let files {
             Button(action: files) { Label("Files", systemImage: "folder") }
@@ -462,6 +510,10 @@ struct HostCard: View {
                     .lineLimit(2)
                 CarrierBadge(host.carrier)
                     .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+                if let openSession {
+                    OpenSessionPill(summary: openSession)
+                        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+                }
                 Spacer(minLength: Space.s)
                 if !reordering {
                     // 44 x 44 to touch; it overhangs the row so the card doesn't grow.

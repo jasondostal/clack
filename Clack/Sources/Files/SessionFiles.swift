@@ -97,19 +97,7 @@ struct FilesKey: View {
         }
         .accessibilityLabel("Files")
         .accessibilityHint("Browses the files on \(title)")
-        #if DEBUG
-        .task {
-            // -debugSessionFiles: press this key once, a moment after it appears (time
-            // for a working directory typed with -debugType to be reported).
-            guard LaunchOptions.sessionFiles != nil, !Self.debugPressed else { return }
-            Self.debugPressed = true
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            action()
-        }
-        #endif
+        // -debugSessionFiles is pressed by the session screen itself (SessionView), since
+        // in portrait Files lives in the session menu.
     }
-
-    #if DEBUG
-    private static var debugPressed = false
-    #endif
 }

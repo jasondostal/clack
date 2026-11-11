@@ -54,7 +54,7 @@ struct BellNotice: Equatable {
                           title: host,
                           body: body,
                           threadIdentifier: "session." + sessionID.uuidString,
-                          payload: SessionAttention.payload(sessionID: sessionID))
+                          payload: SessionOpenRequest.payload(sessionID: sessionID))
     }
 }
 
@@ -111,10 +111,10 @@ final class SessionBell {
     }
 
     /// The terminal hook: `session` rang the bell. `view` is its terminal (on screen while
-    /// in a window, unless `SessionAttention.frontSessionID` says which one is in front).
+    /// in a window, unless `SessionOpenRequest.frontSessionID` says which one is in front).
     func ring(from session: TerminalSession, terminalTitle: String?, view: UIView?) {
-        let id = SessionAttention.id(for: session)
-        let onScreen = SessionAttention.frontSessionID.map { $0 == id }
+        let id = SessionOpenRequest.id(for: session)
+        let onScreen = SessionOpenRequest.frontSessionID.map { $0 == id }
             ?? (view.map { $0.window != nil && !$0.isHidden } ?? false)
         let reaction = react(sessionID: id, host: session.title, terminalTitle: terminalTitle, sessionOnScreen: onScreen)
         switch reaction {
@@ -207,7 +207,7 @@ enum BellFeedback {
 
 enum BellNotifications {
     /// Shows bell notifications while Clack is in front too (another session's bell),
-    /// and routes a tap to `SessionAttention`. Call at launch, before the app finishes
+    /// and routes a tap to `SessionOpenRequest`. Call at launch, before the app finishes
     /// launching (a tap that launched the app is delivered to it).
     @MainActor
     static func install() {
@@ -263,10 +263,10 @@ final class BellNotificationDelegate: NSObject, UNUserNotificationCenterDelegate
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
-        let id = SessionAttention.sessionID(in: response.notification.request.content.userInfo)
+        let id = SessionOpenRequest.sessionID(in: response.notification.request.content.userInfo)
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
-                if let id { SessionAttention.requestOpen(sessionID: id) }
+                if let id { SessionOpenRequest.requestOpen(sessionID: id) }
             }
         }
         completionHandler()

@@ -4,15 +4,17 @@ import ClackTransport
 // Keeping mosh sessions across iOS suspending and killing the app.
 //
 // When the app goes to the background, every running session over a resumable carrier
-// (mosh) is suspended at once: its transport freezes (it never sends again), its secret
-// goes to the Keychain and its snapshot to a file. The terminal stays on screen, frozen.
+// (mosh) is suspended at once, on screen or not (several can be open: SessionManager):
+// its transport freezes (it never sends again), its secret goes to the Keychain and its
+// snapshot to a file, with its place among the open sessions. Its terminal stays, frozen.
 // Back in the foreground in the same process, each one is resumed into the same terminal
 // (the restore output starts with a reset; the scrollback above it stays). After a cold
-// launch, stored sessions are listed on the hosts screen; the newest is reopened by itself
-// when iOS ended the app in the background while it was on screen, because then the user
-// never chose to leave it: to them the app should come back as it was. A session left
-// behind when the app was being terminated in the foreground (swiped away in the app
-// switcher) is listed but not reopened: the user did choose to quit.
+// launch, every session iOS ended the app under (in the background) is reopened by itself,
+// in the order they were open, the one that was on screen on screen again and the rest
+// out of sight, because the user never chose to leave them: to them the app should come
+// back as it was. A session left behind when the app was being terminated in the
+// foreground (swiped away in the app switcher) is listed on the hosts screen but not
+// reopened: the user did choose to quit.
 //
 // Why suspend at once on `.background` rather than keep the session alive in a background
 // task first: there is no way to have both. A snapshot can only be taken by freezing the
@@ -32,10 +34,18 @@ import ClackTransport
 // - Force-quitting from the app switcher leaves a resumable session only if the app was
 //   told first: it normally was (it went to the background on the way to the switcher),
 //   and `terminating()` tries once more, briefly, if it was still in the foreground.
-// - SSH sessions are not resumable; they end when iOS suspends the app.
+// - SSH sessions are not resumable; they get a short background grace, then are closed
+//   cleanly before iOS suspends the app (SessionManager, SessionBackgroundGrace).
 //
 // Everything that suspends or resumes runs one at a time, in order (`enqueue`): two
 // transports must never continue the same session at once (they would reuse nonces).
+
+/// Where an open session stands among the others (kept with a suspended mosh session).
+struct SessionPlacement: Equatable, Sendable {
+    /// Its position, 0 first.
+    var order: Int
+    var onScreen: Bool
+}
 
 /// What the coordinator needs to know about a session it looks after.
 struct ResumeContext: Equatable, Sendable {
@@ -72,6 +82,9 @@ final class ResumeCoordinator: ObservableObject {
     /// How long a resume waits for the server's first answer.
     let contactTimeout: Double
     var now: () -> Date = Date.init
+    /// Where a session stands among the open ones (the session manager), kept in its
+    /// record so a cold launch restores the set in order, the one on screen on screen.
+    var placement: (@MainActor (TerminalSession) -> SessionPlacement?)?
 
     private final class Entry {
         let key: ObjectIdentifier
@@ -209,8 +222,9 @@ final class ResumeCoordinator: ObservableObject {
             guard let session = entry.session, let transport = session.resumableTransport else { continue }
             let context = entry.context
             let preview = session.screenPreview()
+            let placement = self.placement?(session)
             jobs.append((transport, { ticket in
-                Self.record(ticket, context: context, preview: preview, at: date, reason: .quit)
+                Self.record(ticket, context: context, preview: preview, at: date, reason: .quit, placement: placement)
             }))
         }
         guard !jobs.isEmpty else { return }
@@ -240,7 +254,8 @@ final class ResumeCoordinator: ObservableObject {
                 NSLog("Clack: session not suspended: %@", "\(error)")
                 continue
             }
-            let record = Self.record(ticket, context: entry.context, preview: preview, at: date, reason: .background)
+            let record = Self.record(ticket, context: entry.context, preview: preview, at: date, reason: .background,
+                                     placement: placement?(session))
             entry.sessionID = ticket.sessionID
             entry.record = record
             do {
@@ -258,10 +273,12 @@ final class ResumeCoordinator: ObservableObject {
     }
 
     private nonisolated static func record(_ ticket: ResumeTicket, context: ResumeContext, preview: ScreenPreview?,
-                                           at date: Date, reason: SuspendedSession.Reason) -> SuspendedSession {
+                                           at date: Date, reason: SuspendedSession.Reason,
+                                           placement: SessionPlacement? = nil) -> SuspendedSession {
         SuspendedSession(id: ticket.sessionID, host: context.host, isSavedHost: context.isSavedHost, title: context.title,
                          suspendedAt: date, reason: reason, autoResume: reason == .background, preview: preview,
-                         snapshot: ticket.snapshot, cols: ticket.cols, rows: ticket.rows)
+                         snapshot: ticket.snapshot, cols: ticket.cols, rows: ticket.rows,
+                         order: placement?.order, wasOnScreen: placement?.onScreen)
     }
 
     // MARK: Resuming
@@ -370,6 +387,28 @@ final class ResumeCoordinator: ObservableObject {
         loadStored()
         guard let newest = parked.first, newest.autoResume else { return nil }
         return newest
+    }
+
+    /// At launch, with several sessions open when iOS ended the app: every stored session
+    /// marked to reopen by itself, in the order they were open, and the one to put on
+    /// screen (the one that was; for older records, which knew of only one session, the
+    /// newest). nil `show`: the hosts screen was on screen, so it stays there.
+    func sessionsToReopenAtLaunch() -> (records: [SuspendedSession], show: UUID?) {
+        loadStored()
+        let reopen = parked.filter(\.autoResume)
+        guard !reopen.isEmpty else { return ([], nil) }
+        // parked is newest first; a stable sort by position keeps that among equals.
+        let ordered = reopen.enumerated().sorted { a, b in
+            switch (a.element.order, b.element.order) {
+            case let (x?, y?): return x != y ? x < y : a.offset < b.offset
+            case (_?, nil): return true
+            case (nil, _?): return false
+            case (nil, nil): return a.offset < b.offset
+            }
+        }.map(\.element)
+        let knowsPlacement = reopen.contains { $0.wasOnScreen != nil }
+        let show = knowsPlacement ? reopen.first { $0.wasOnScreen == true }?.id : reopen.first?.id
+        return (ordered, show)
     }
 
     /// Ends a stored session properly: resumes it (headless), closes it, deletes it. If it

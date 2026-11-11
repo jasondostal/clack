@@ -214,41 +214,41 @@ final class SessionBellTests: XCTestCase {
         inView = false
         await bell.rang(sessionID: session, host: "h", terminalTitle: nil, sessionOnScreen: true)
         let notice = try XCTUnwrap(centre.delivered.first)
-        XCTAssertEqual(notice.payload, [SessionAttention.sessionIDKey: session.uuidString])
+        XCTAssertEqual(notice.payload, [SessionOpenRequest.sessionIDKey: session.uuidString])
         let userInfo: [AnyHashable: Any] = notice.payload
-        XCTAssertEqual(SessionAttention.sessionID(in: userInfo), session)
-        XCTAssertNil(SessionAttention.sessionID(in: ["sessionID": "not a uuid"]))
+        XCTAssertEqual(SessionOpenRequest.sessionID(in: userInfo), session)
+        XCTAssertNil(SessionOpenRequest.sessionID(in: ["sessionID": "not a uuid"]))
 
         let center = NotificationCenter()
         var asked: UUID?
-        let token = center.addObserver(forName: SessionAttention.openRequested, object: nil, queue: nil) { note in
-            asked = note.userInfo?[SessionAttention.sessionIDKey] as? UUID
+        let token = center.addObserver(forName: SessionOpenRequest.openRequested, object: nil, queue: nil) { note in
+            asked = note.userInfo?[SessionOpenRequest.sessionIDKey] as? UUID
         }
         defer { center.removeObserver(token) }
-        SessionAttention.requestOpen(sessionID: session, center: center)
+        SessionOpenRequest.requestOpen(sessionID: session, center: center)
         XCTAssertEqual(asked, session)
-        XCTAssertEqual(SessionAttention.lastRequest, session)
+        XCTAssertEqual(SessionOpenRequest.lastRequest, session)
     }
 
     func testEachSessionHasItsOwnStableID() {
         let a = TerminalSession(title: "a") { _ in throw TransportError.closed }
         let b = TerminalSession(title: "b") { _ in throw TransportError.closed }
-        XCTAssertEqual(SessionAttention.id(for: a), SessionAttention.id(for: a))
-        XCTAssertNotEqual(SessionAttention.id(for: a), SessionAttention.id(for: b))
+        XCTAssertEqual(SessionOpenRequest.id(for: a), SessionOpenRequest.id(for: a))
+        XCTAssertNotEqual(SessionOpenRequest.id(for: a), SessionOpenRequest.id(for: b))
     }
 
     func testTheFrontSessionDecidesWhatIsOnScreen() async {
         // The multi-session presentation sets `frontSessionID`; the terminal hook then
         // asks it instead of looking at the view.
         let a = TerminalSession(title: "a") { _ in throw TransportError.closed }
-        let id = SessionAttention.id(for: a)
-        defer { SessionAttention.frontSessionID = nil }
-        SessionAttention.frontSessionID = UUID()
+        let id = SessionOpenRequest.id(for: a)
+        defer { SessionOpenRequest.frontSessionID = nil }
+        SessionOpenRequest.frontSessionID = UUID()
         notifyOn()
         bell.ring(from: a, terminalTitle: "t", view: nil)
         for _ in 0..<20 { await Task.yield() }
         XCTAssertEqual(centre.delivered.map(\.identifier), ["bell." + id.uuidString])
-        SessionAttention.frontSessionID = id
+        SessionOpenRequest.frontSessionID = id
         clock.advance(60)
         bell.ring(from: a, terminalTitle: "t", view: nil)
         for _ in 0..<20 { await Task.yield() }
