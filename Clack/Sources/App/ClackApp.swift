@@ -4,9 +4,10 @@ import UIKit
 
 @main
 struct ClackApp: App {
-    @StateObject private var hosts = HostStore()
-    @StateObject private var activity = HostActivityStore()
+    @StateObject private var hosts: HostStore
+    @StateObject private var activity: HostActivityStore
     @StateObject private var theme = ThemeStore()
+    @StateObject private var sync: CloudSync
 
     init() {
         #if DEBUG
@@ -16,6 +17,12 @@ struct ClackApp: App {
             }
         }
         #endif
+        let hosts = HostStore()
+        let activity = HostActivityStore()
+        let sync = CloudSync.forApp(hosts: hosts, activity: activity)
+        _hosts = StateObject(wrappedValue: hosts)
+        _activity = StateObject(wrappedValue: activity)
+        _sync = StateObject(wrappedValue: sync)
     }
 
     var body: some Scene {
@@ -26,6 +33,7 @@ struct ClackApp: App {
                 .environmentObject(hosts)
                 .environmentObject(activity)
                 .environmentObject(theme)
+                .environmentObject(sync)
                 .environment(\.palette, theme.palette)
                 .preferredColorScheme(.dark)
                 .tint(theme.palette.accent.color)

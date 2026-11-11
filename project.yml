@@ -25,6 +25,18 @@ targets:
       - package: ClackCore
         product: ClackMosh
       - package: SwiftTerm
+    # iCloud key-value storage (hosts, known hosts and settings sync). Keychain sync
+    # (opt-in) needs no entitlement.
+    # XcodeGen writes the file from these properties. SystemCapabilities tells Xcode's
+    # automatic signing to enable iCloud on the App ID (-allowProvisioningUpdates).
+    attributes:
+      SystemCapabilities:
+        com.apple.iCloud:
+          enabled: 1
+    entitlements:
+      path: Clack/Clack.entitlements
+      properties:
+        com.apple.developer.ubiquity-kvstore-identifier: $(TeamIdentifierPrefix)$(CFBundleIdentifier)
     info:
       path: Clack/Info.plist
       properties:
