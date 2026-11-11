@@ -9,6 +9,9 @@ let package = Package(
         .library(name: "SpliceTransport", targets: ["SpliceTransport"]),
         // SSH implementation of the contract.
         .library(name: "SpliceSSH", targets: ["SpliceSSH"]),
+        // Mosh (UDP state-sync) implementation of the contract, bootstrapped over SSH.
+        // Independent implementation: no mosh code, no third-party dependencies.
+        .library(name: "SpliceMosh", targets: ["SpliceMosh"]),
         .executable(name: "splice-cli", targets: ["splice-cli"]),
     ],
     dependencies: [
@@ -33,11 +36,17 @@ let package = Package(
                 .product(name: "Crypto", package: "swift-crypto"),
             ]
         ),
+        // AES from CommonCrypto, zlib and Network.framework from the OS.
+        .target(name: "SpliceMosh", dependencies: ["SpliceTransport", "SpliceSSH"]),
         .executableTarget(name: "splice-cli", dependencies: ["SpliceSSH"]),
         .testTarget(name: "SpliceTransportTests", dependencies: ["SpliceTransport"]),
         .testTarget(
             name: "SpliceSSHTests",
             dependencies: ["SpliceSSH", .product(name: "SwiftTerm", package: "SwiftTerm")]
+        ),
+        .testTarget(
+            name: "SpliceMoshTests",
+            dependencies: ["SpliceMosh", "SpliceSSH", .product(name: "SwiftTerm", package: "SwiftTerm")]
         ),
     ]
 )
