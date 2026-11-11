@@ -34,6 +34,13 @@ rgb = np.asarray(Image.open(path).convert("RGB")).astype(int)
 gray = rgb.mean(axis=2)
 
 caret = (np.abs(rgb - CARET).sum(axis=2) < 40)
+# The key row's esc legend is accent-coloured too: only look above the row's plate
+# (the first row whose left edge is the plate colour, below the top quarter).
+PLATES = {"a": [0x16, 0x14, 0x12], "b": [0x11, 0x18, 0x20]}
+plate = np.abs(rgb[:, 6] - np.array(PLATES[palette])).sum(axis=1) < 6
+plate[: rgb.shape[0] // 4] = False
+if plate.any():
+    caret[int(np.nonzero(plate)[0][0]):] = False
 ys, xs = np.nonzero(caret)
 if len(ys) == 0:
     sys.exit("no caret-coloured pixels: predicted cursor not shown")
