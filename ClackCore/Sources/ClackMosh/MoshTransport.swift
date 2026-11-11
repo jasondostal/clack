@@ -21,6 +21,11 @@
 //   not report `.closed(connectionLost)` on silence; we report `.connectivity` and the
 //   server's MOSH_SERVER_NETWORK_TMOUT decides when the remote side gives up.
 //
+// Suspending and resuming (Resume.swift has the reasoning): `suspend()` freezes the
+// session and returns a snapshot; the frozen transport never sends again, and dropping it
+// sends no shutdown. `resume(...)` continues the session in a new transport, in this
+// process or a later one, with no SSH. `close()` (or dropping a live transport) ends it.
+//
 // Roaming (our design, on the facts in MoshClient.swift): an NWPathMonitor and each
 // socket's better-path handler move us to a fresh socket as soon as the path changes
 // (interface up/down, wifi <-> cellular); a failed socket is replaced with backoff;
@@ -84,6 +89,8 @@ public final class MoshTransport: TerminalTransport, @unchecked Sendable {
     /// Datagrams that arrived on a socket we had already moved away from.
     private(set) var datagramsOnRetiredLinks = 0
     private var contactWaiter: CheckedContinuation<Void, Error>?
+    private var resumeWaiter: CheckedContinuation<Void, Error>?
+    private var finishError: Error?
 
     static let keepRetiredLinks: UInt64 = 10_000
     static let maxRetiredLinks = 2
@@ -136,8 +143,9 @@ public final class MoshTransport: TerminalTransport, @unchecked Sendable {
             throw TransportError.connectFailed("mosh-server printed an unusable key.")
         }
         let endpoint = MoshEndpoint(host: info.peerAddress ?? host.hostname, port: info.port)
-        let transport = try MoshTransport(hostname: host.hostname, endpoint: endpoint, info: info, key: key,
-                                          size: size, options: options)
+        let core = try MoshClient(key: key, size: size, now: Self.now(), holdOlderStates: options.holdOlderStates)
+        core.session.datagramBudget = endpoint.datagramBudget
+        let transport = MoshTransport(hostname: host.hostname, endpoint: endpoint, info: info, core: core, options: options)
         do {
             try await transport.waitForContact(timeout: options.udpResponseTimeout)
         } catch {
@@ -149,8 +157,7 @@ public final class MoshTransport: TerminalTransport, @unchecked Sendable {
         return transport
     }
 
-    private init(hostname: String, endpoint: MoshEndpoint, info: MoshConnectInfo, key: MoshKey, size: TerminalSize,
-                 options: ConnectOptions) throws {
+    private init(hostname: String, endpoint: MoshEndpoint, info: MoshConnectInfo, core: MoshClient, options: ConnectOptions) {
         (events, continuation) = AsyncStream.makeStream(of: TransportEvent.self, bufferingPolicy: .unbounded)
         (predictions, overlayContinuation) = AsyncStream.makeStream(of: PredictionOverlay.self, bufferingPolicy: .bufferingNewest(1))
         overlayContinuation.yield(.empty)
@@ -158,8 +165,7 @@ public final class MoshTransport: TerminalTransport, @unchecked Sendable {
         self.endpoint = endpoint
         self.connectInfo = info
         self.linkFactory = options.linkFactory
-        core = try MoshClient(key: key, size: size, now: Self.now(), holdOlderStates: options.holdOlderStates)
-        core.session.datagramBudget = endpoint.datagramBudget
+        self.core = core
         core.predictionDisplay = options.predictionDisplay
         queue.async { [self] in
             openLink()
@@ -226,6 +232,78 @@ public final class MoshTransport: TerminalTransport, @unchecked Sendable {
         }
     }
 
+    // MARK: Suspend and resume
+
+    /// Freezes the session so a later process can continue it (see Resume.swift): saves its
+    /// secret in `store` and returns the rest, for the app to keep in a protected file.
+    /// Call it when the app goes to the background (iOS may suspend and then kill it).
+    /// After this returns, this transport never sends anything again (no acks, no input, no
+    /// shutdown, also not when it is dropped) and its events end with
+    /// `.closed(MoshResumeError.suspended)`; the server keeps the session. To go on, also in
+    /// this process, create a transport with `resume(snapshot:size:store:)`.
+    /// Throws (and leaves the session running) `notResumable` if there is nothing to resume,
+    /// `storeFailed` if the secret could not be saved.
+    public func suspend(store: MoshResumeStore) async throws -> MoshResumeSnapshot {
+        try await onQueueThrowing { [self] in
+            guard !finished else { throw MoshResumeError.notResumable("the session has ended") }
+            let suspended = try core.suspend(now: Self.now(), hostname: hostname, endpoint: endpoint,
+                                             serverPID: connectInfo.serverPID, takenAt: Date())
+            do {
+                try store.save(suspended.secret)
+            } catch {
+                core.unsuspend()
+                throw MoshResumeError.storeFailed(String(describing: error))
+            }
+            finish(MoshResumeError.suspended)
+            return suspended.snapshot
+        }
+    }
+
+    /// Continues a suspended session: same server, key and port, no SSH. The app's terminal
+    /// (fresh, or one that only ever showed this session) is `size`; the first `.output`
+    /// event redraws in it exactly the screen the server believes we hold, then the session
+    /// goes on (and asks the server for `size` if it differs). Returns once the server has
+    /// answered with a state the snapshot holds.
+    ///
+    /// Throws `snapshotInvalid` / `snapshotStale` at once if the pair does not belong
+    /// together or the session moved on since; `noAnswer` if the server does not answer
+    /// within `contactTimeout` seconds (it has exited or timed out, or UDP is blocked);
+    /// `serverRejected` if it answers but never with a state we hold; `storeFailed` if `store`
+    /// cannot save. After `noAnswer` the same pair may be tried again later.
+    public static func resume(snapshot: MoshResumeSnapshot, size: TerminalSize, store: MoshResumeStore,
+                              options: MoshConnectOptions = MoshConnectOptions(),
+                              contactTimeout: Double = 15) async throws -> MoshTransport {
+        var seams = ConnectOptions()
+        seams.predictionDisplay = options.predictionDisplay
+        if options.simulatedOneWayDelay > 0 {
+            seams.linkFactory = DelayedLink.factory(oneWayMilliseconds: options.simulatedOneWayDelay)
+        }
+        return try await resume(snapshot: snapshot, size: size, store: store, options: seams, contactTimeout: contactTimeout)
+    }
+
+    static func resume(snapshot: MoshResumeSnapshot, size: TerminalSize, store: MoshResumeStore,
+                       options: ConnectOptions, contactTimeout: Double) async throws -> MoshTransport {
+        let secret = try MoshClient.secret(for: snapshot, in: store)
+        let endpoint = MoshEndpoint(host: snapshot.host, port: snapshot.port)
+        let info = MoshConnectInfo(port: snapshot.port, key: secret.key, serverPID: snapshot.serverPID,
+                                   peerAddress: snapshot.host)
+        let core = try MoshClient(resuming: secret, snapshot: snapshot, size: size, now: Self.now(), store: store,
+                                  contactTimeout: UInt64(max(contactTimeout, 0.1) * 1000))
+        let transport = MoshTransport(hostname: snapshot.hostname, endpoint: endpoint, info: info, core: core, options: options)
+        try await transport.waitForResume()
+        return transport
+    }
+
+    private func waitForResume() async throws {
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+            queue.async { [self] in
+                if core.resume?.resumed == true { c.resume(); return }
+                if finished { c.resume(throwing: finishError ?? TransportError.closed); return }
+                resumeWaiter = c
+            }
+        }
+    }
+
     // MARK: Mosh-specific API
 
     public func setPredictionDisplay(_ mode: PredictionDisplay) async {
@@ -261,12 +339,16 @@ public final class MoshTransport: TerminalTransport, @unchecked Sendable {
                 finalLink?.send(datagram) { if last { finalLink?.cancel() } }
             }
             if effects.datagrams.isEmpty { finalLink?.cancel() }
-            finish(nil)
+            finish(effects.error)
             return
         }
         for datagram in effects.datagrams { link?.send(datagram, completion: nil) }
         if contactWaiter != nil, core.session.heardFromServer, let waiter = contactWaiter {
             contactWaiter = nil
+            waiter.resume()
+        }
+        if resumeWaiter != nil, core.resume?.resumed == true, let waiter = resumeWaiter {
+            resumeWaiter = nil
             waiter.resume()
         }
         schedule()
@@ -335,6 +417,7 @@ public final class MoshTransport: TerminalTransport, @unchecked Sendable {
     private func finish(_ error: Error?) {
         guard !finished else { return }
         finished = true
+        finishError = error
         timer?.cancel()
         pathMonitor?.cancel()
         link?.cancel()
@@ -350,6 +433,10 @@ public final class MoshTransport: TerminalTransport, @unchecked Sendable {
         if let waiter = contactWaiter {
             contactWaiter = nil
             waiter.resume(throwing: TransportError.closed)
+        }
+        if let waiter = resumeWaiter {
+            resumeWaiter = nil
+            waiter.resume(throwing: error ?? TransportError.closed)
         }
     }
 
@@ -393,6 +480,15 @@ public final class MoshTransport: TerminalTransport, @unchecked Sendable {
     /// As if NWPathMonitor reported a different, satisfied path.
     func simulatePathChangeForTesting() async {
         await onQueue { [self] in if !finished { perform(core.networkPathChanged(now: Self.now())) } }
+    }
+
+    /// As if the process were killed now: nothing more is sent (no shutdown, also not when
+    /// dropped), sockets close, the event stream ends.
+    func killForTesting() async {
+        await onQueue { [self] in
+            core.killForTesting()
+            finish(TransportError.closed)
+        }
     }
 
     /// Runs `body` on the transport's queue (to read queue-confined state).

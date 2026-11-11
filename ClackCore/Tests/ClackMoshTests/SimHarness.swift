@@ -51,13 +51,26 @@ final class SimHarness {
     }
     /// The user-stream state carrying the most recent input.
     private(set) var lastInputFrame: UInt64 = 0
-    let client: MoshClient
+    /// The current client: a new object after each resume (the old one is gone).
+    private(set) var client: MoshClient
     let server: FakeMoshServer
     var link: LinkProfile
     private var rng: SeededRandom
-    private var inFlight: [(at: UInt64, order: Int, toServer: Bool, data: Data)] = []
+    /// Datagrams under way; `address` is the client socket it comes from or goes to.
+    private var inFlight: [(at: UInt64, order: Int, toServer: Bool, address: Int, data: Data)] = []
     private var order = 0
-    let app: Terminal
+    /// The app's terminal (a fresh one after each resume).
+    private(set) var app: Terminal
+    /// The current client's sockets (a roam opens another; old ones still receive), and
+    /// the one it sends from. A killed or suspended client's sockets are gone.
+    private var addresses: Set<Int> = [0]
+    private var address = 0
+    private var nextAddress = 1
+    /// Every sequence number any client put on the wire (lost or not), in order.
+    private(set) var sentSequenceNumbers: [UInt64] = []
+    /// Why the current client ended, if it failed.
+    private(set) var failure: MoshResumeError?
+    let key: MoshKey
     private(set) var overlay = PredictionOverlay.empty
     private(set) var outputEvents = 0
     private(set) var connectivity: [(at: UInt64, change: Connectivity)] = []
@@ -71,6 +84,7 @@ final class SimHarness {
     init(link: LinkProfile = LinkProfile(), seed: UInt64 = 1, cols: Int = 80, rows: Int = 24,
          holdOlderStates: Bool = true, prediction: PredictionDisplay = .adaptive) throws {
         let key = MoshKey(bytes: (0..<16).map { UInt8(($0 * 7 + 3) & 0xFF) })
+        self.key = key
         self.link = link
         self.cols = cols
         self.rows = rows
@@ -88,8 +102,20 @@ final class SimHarness {
 
     func type(_ text: String) { send(Data(text.utf8)) }
 
+    /// Keys the prediction engine has been given (as it splits input), over the whole run.
+    private(set) var keysSent = 0
+    /// What the server's screen will be after each number of keys (see ScreenOracle).
+    var oracle: ScreenOracle?
+
+    /// The last keys sent, for diagnostics.
+    private(set) var recentInput: [String] = []
+
     func send(_ bytes: Data) {
+        recentInput.append("\(String(decoding: bytes, as: UTF8.self).debugDescription)@\(client.session.nextUserStateNum)")
+        if recentInput.count > 40 { recentInput.removeFirst() }
         lastInputFrame = client.session.nextUserStateNum
+        oracle?.type(bytes)
+        if client.predictionDisplay != .never { keysSent += PredictionEngine.parse(bytes).count }
         apply(client.userInput(bytes, now: now))
         onStep?(self)
     }
@@ -97,6 +123,8 @@ final class SimHarness {
     func resize(cols: Int, rows: Int) {
         app.resize(cols: cols, rows: rows)
         lastInputFrame = client.session.nextUserStateNum
+        oracle?.resize(cols: cols, rows: rows)
+        if client.predictionDisplay != .never { keysSent += 1 }
         apply(client.userResize(TerminalSize(cols: cols, rows: rows), now: now))
     }
 
@@ -135,17 +163,18 @@ final class SimHarness {
         inFlight.removeAll { $0.at <= now }
         for packet in due {
             if packet.toServer {
-                server.receive(packet.data, now: now)
-            } else if !finished {
+                server.receive(packet.data, now: now, from: packet.address)
+            } else if !finished && addresses.contains(packet.address) {
                 apply(client.receive(packet.data, now: now))
             }
         }
         if !finished { apply(client.service(now: now)) }
-        for datagram in server.tick(now: now) { transmit(datagram, toServer: false) }
+        for datagram in server.tick(now: now) { transmit(datagram, toServer: false, address: server.clientAddress) }
         onStep?(self)
     }
 
-    private func transmit(_ datagram: Data, toServer: Bool) {
+    private func transmit(_ datagram: Data, toServer: Bool, address: Int) {
+        if toServer, let packet = try? server.codec.open(datagram) { sentSequenceNumbers.append(packet.seq) }
         if rng.chance(toServer ? link.lossUp : link.lossDown) {
             datagramsLost += 1
             return
@@ -153,21 +182,77 @@ final class SimHarness {
         var at = now + link.oneWay
         if rng.chance(link.reorder) { at += 1 + rng.below(max(link.reorderExtra, 1)) }
         order += 1
-        inFlight.append((at, order, toServer, datagram))
+        inFlight.append((at, order, toServer, address, datagram))
     }
 
     private func apply(_ effects: MoshEffects) {
         guard !finished else { return }
-        if effects.roam { roams.append(now) }
+        if effects.roam {
+            roams.append(now)
+            address = nextAddress
+            nextAddress += 1
+            addresses.insert(address)
+        }
+        if let error = effects.error { failure = error }
         for bytes in effects.output {
             app.feed(byteArray: [UInt8](bytes))
             outputEvents += 1
         }
         for change in effects.connectivity { connectivity.append((now, change)) }
         if let overlay = effects.overlay { self.overlay = overlay }
-        for datagram in effects.datagrams { transmit(datagram, toServer: true) }
+        for datagram in effects.datagrams { transmit(datagram, toServer: true, address: address) }
         if effects.finished { finished = true }
     }
+
+    // MARK: Suspend, kill, resume
+
+    /// The app goes to the background: the client freezes and its snapshot is kept
+    /// (secret in `store`). Then the process goes away (its sockets with it).
+    func suspend(store: MoshResumeStore) throws -> MoshResumeSnapshot {
+        let suspended = try client.suspend(now: now, hostname: "fake", endpoint: MoshEndpoint(host: "192.0.2.1", port: 60001),
+                                           serverPID: nil, takenAt: clock.date)
+        try store.save(suspended.secret)
+        finished = true
+        addresses = []
+        return suspended.snapshot
+    }
+
+    /// The process dies at this instant: nothing more is sent, its sockets are gone.
+    func kill() {
+        client.killForTesting()
+        finished = true
+        addresses = []
+    }
+
+    /// A new process continues the session from `snapshot` (secret from `store`), with a
+    /// fresh app terminal of `cols` x `rows` and a new socket.
+    func resume(_ snapshot: MoshResumeSnapshot, store: MoshResumeStore, cols: Int? = nil, rows: Int? = nil,
+                contactTimeout: UInt64 = 15_000, keepTerminal: Bool = false) throws {
+        let cols = cols ?? self.cols, rows = rows ?? self.rows
+        let secret = try MoshClient.secret(for: snapshot, in: store)
+        let clock = self.clock
+        let display = client.predictionDisplay
+        client = try MoshClient(resuming: secret, snapshot: snapshot, size: TerminalSize(cols: cols, rows: rows), now: now,
+                                store: store, contactTimeout: contactTimeout, wallClock: { clock.date })
+        client.predictionDisplay = display
+        if keepTerminal {
+            // The same process: the app keeps its terminal (and its scrollback).
+            if app.cols != cols || app.rows != rows { app.resize(cols: cols, rows: rows) }
+        } else {
+            app = Terminal(delegate: SilentTerminalDelegate(), options: TerminalOptions(cols: cols, rows: rows, scrollback: 100))
+        }
+        outputEvents = 0
+        overlay = .empty
+        finished = false
+        failure = nil
+        address = nextAddress
+        nextAddress += 1
+        addresses = [address]
+        apply(client.start(now: now))
+    }
+
+    /// The current client is resumed (the server answered with a state it holds).
+    var resumed: Bool { client.resume?.resumed ?? true }
 
     // MARK: Looking
 
@@ -202,42 +287,94 @@ final class SimHarness {
     }
 
     /// The screen the server's program is showing, as an independent SwiftTerm sees it.
-    var serverScreen: String { Self.screenText(server.referenceScreen(initialCols: cols, initialRows: rows)) }
+    var serverScreen: String {
+        let reference = server.referenceScreen(initialCols: cols, initialRows: rows)
+        guard reference.cols == app.cols, reference.rows == app.rows else { return "size \(reference.cols)x\(reference.rows): " + Self.screenText(reference) }
+        return Self.screenText(reference)
+    }
     var appScreen: String { Self.screenText(app) }
     var mirrorScreen: String { Self.screenText(client.screens.display) }
 
     // MARK: Prediction invariants
 
     /// What is wrong with the overlay the app would draw right now, if anything:
-    /// every shown prediction must still be pending (the server has not answered for its
-    /// input), on the row the truth cursor is on, over a cell the truth still shows
-    /// blank (unless it overwrites an earlier prediction of ours).
+    /// - it was computed for exactly the screen the app has (never a newer or older one);
+    /// - it is what the engine computes for that screen now (nothing stale is held);
+    /// - every key it draws is still unanswered: the server's echo ack has not reached it;
+    /// - it only paints cells that differ from the screen, on the screen.
     func predictionViolations() -> [String] {
-        guard outputEvents >= overlay.afterOutput else { return [] }
+        guard !overlay.isEmpty, outputEvents >= overlay.afterOutput else { return [] }
         var out: [String] = []
-        let cursor = truthCursor
+        if overlay.afterOutput != outputEvents {
+            out.append("t=\(now) overlay computed after output \(overlay.afterOutput) drawn over output \(outputEvents)")
+        }
+        let current = client.predictor.overlay(truth: client.screens.display, afterOutput: outputEvents)
+        if current.cells != overlay.cells || current.cursor != overlay.cursor {
+            out.append("t=\(now) overlay held is not the engine's for this screen: \(overlay) vs \(current)")
+        }
         let echo = client.predictor.echoAck
-        let pending = client.predictor.debugCells
+        let frames = client.predictor.debugDisplayedFrames
+        if frames.isEmpty { out.append("t=\(now) overlay shown with no drawable prediction") }
+        for frame in frames where frame <= echo {
+            out.append("t=\(now) prediction for user state \(frame) still drawn after echo ack \(echo)")
+        }
         for cell in overlay.cells {
-            guard let p = pending.first(where: { $0.row == cell.row && $0.col == cell.col && $0.text == cell.text }) else {
-                out.append("t=\(now) shown but not pending: \(cell)")
+            guard cell.row >= 0, cell.row < app.rows, cell.col >= 0, cell.col < app.cols else {
+                out.append("t=\(now) cell off screen: \(cell)")
                 continue
             }
-            if p.frame <= echo { out.append("t=\(now) shown after the server answered: \(cell) frame \(p.frame) echo ack \(echo)") }
-            if cell.row != cursor.y { out.append("t=\(now) shown on row \(cell.row), cursor on \(cursor.y)") }
             let truth = Array(truthRow(cell.row))[cell.col]
-            if cell.text != " " && truth != " " && !p.overwrites {
-                out.append("t=\(now) \(cell.text.debugDescription) shown over \(String(truth).debugDescription) at \(cell.col),\(cell.row)")
-            }
+            if String(truth) == cell.text { out.append("t=\(now) cell paints what is already there: \(cell)") }
         }
-        if let c = overlay.cursor, c.row != cursor.y { out.append("t=\(now) cursor override on row \(c.row), truth row \(cursor.y)") }
+        if let c = overlay.cursor, c.row < 0 || c.row >= app.rows || c.col < 0 || c.col >= app.cols {
+            out.append("t=\(now) cursor off screen: \(c)")
+        }
         return out
+    }
+
+    /// With an oracle: what the drawn prediction shows must be exactly the server's screen
+    /// after the keys it draws (on the rows of the predicted line, and the cursor).
+    func oracleViolations() -> [String] {
+        guard let oracle, !overlay.isEmpty, outputEvents >= overlay.afterOutput else { return [] }
+        let drawable = client.predictor.debugDrawable
+        let end = keysSent - client.predictor.debugState.typed + drawable.count
+        guard let rows = drawable.rows, end >= 0, end < oracle.screens.count else {
+            return ["t=\(now) overlay drawn but nothing drawable (end \(end), rows \(String(describing: drawable.rows)))"]
+        }
+        let expected = oracle.screens[end]
+        var out: [String] = []
+        for row in rows where row < app.rows && visibleRow(row) != expected.rows[row] {
+            out.append("t=\(now) after \(end) keys row \(row) drawn \(visibleRow(row).debugDescription), will be \(expected.rows[row].debugDescription)")
+        }
+        let c = visibleCursor
+        if c.x != expected.cursor.x || c.y != expected.cursor.y {
+            out.append("t=\(now) after \(end) keys cursor drawn at \(c), will be at \(expected.cursor)")
+        }
+        if !out.isEmpty && ProcessInfo.processInfo.environment["CLACK_FUZZ_DUMP"] != nil {
+            let previous: String = end > 0 ? oracle.screens[end - 1].rows.joined(separator: "\n") : ""
+            var dump: String = "VIOLATION \(out)\nrecent: \(recentInput.joined(separator: " "))\n"
+            dump += client.predictor.debugDump
+            let display = client.screens.display
+            dump += "wrapped rows (mirror): \((0..<display.rows).filter { display.getLine(row: $0)?.isWrapped == true })\n"
+            dump += "truth:\n\(appScreen)\nexpected:\n\(expected.rows.joined(separator: "\n"))\nprevious expected:\n\(previous)"
+            print(dump)
+        }
+        return out
+    }
+
+    /// The whole visible screen (truth with the overlay) is what the server will show once
+    /// it has every key typed so far.
+    var showsEverythingTyped: Bool {
+        guard let oracle, let expected = oracle.screens.last else { return false }
+        let c = visibleCursor
+        return (0..<app.rows).allSatisfy { visibleRow($0) == expected.rows[$0] }
+            && c.x == expected.cursor.x && c.y == expected.cursor.y
     }
 
     /// Records invariant violations after every step.
     func watchPredictions() -> ViolationLog {
         let log = ViolationLog()
-        onStep = { h in log.items += h.predictionViolations() }
+        onStep = { h in log.items += h.predictionViolations() + h.oracleViolations() }
         return log
     }
 
@@ -250,5 +387,40 @@ final class SimHarness {
                 && h.appScreen == h.serverScreen
         }
         advance(500)
+    }
+}
+
+/// The server's screen as it will be after each number of keys: a second copy of the fake
+/// shell, fed every key the moment it is typed (one engine key at a time), with its own
+/// terminal. Valid while the shell's output depends only on the keys (no timed commands).
+final class ScreenOracle {
+    let shell: FakeShell
+    let terminal: Terminal
+    private(set) var screens: [(rows: [String], cursor: (x: Int, y: Int))] = []
+
+    init(cols: Int, rows: Int) {
+        shell = FakeShell(cols: cols, rows: rows)
+        terminal = Terminal(delegate: SilentTerminalDelegate(), options: TerminalOptions(cols: cols, rows: rows, scrollback: 0))
+        terminal.feed(byteArray: Array("\u{1b}[?1h".utf8))
+        terminal.feed(byteArray: [UInt8](shell.start()))
+        record()
+    }
+
+    func type(_ bytes: Data) {
+        for (_, range) in PredictionEngine.parseRanges(bytes) {
+            terminal.feed(byteArray: [UInt8](shell.input(bytes.subdata(in: range), now: 0)))
+            record()
+        }
+    }
+
+    func resize(cols: Int, rows: Int) {
+        terminal.resize(cols: cols, rows: rows)
+        terminal.feed(byteArray: [UInt8](shell.resize(cols: cols, rows: rows)))
+        record()
+    }
+
+    private func record() {
+        let c = terminal.getCursorLocation()
+        screens.append(((0..<terminal.rows).map { SimHarness.rowText(terminal, $0) }, (c.x, c.y)))
     }
 }

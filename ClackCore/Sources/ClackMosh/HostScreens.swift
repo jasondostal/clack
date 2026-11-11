@@ -25,8 +25,12 @@
 //
 // SwiftTerm cannot copy a terminal, so we build the copy primitive ourselves: "repair
 // bytes" from terminal A to terminal B rewrite every cell that differs (with its exact
-// SGR, minding wide characters), then the modes above, the cursor (re-creating a pending
-// wrap) and the pen. Repairing a blank terminal into B is a clone of B.
+// SGR, minding wide characters), then which rows continue the row above (the terminal's
+// soft-wrap flags, which copy/paste, reflow on resize and the prediction engine's line
+// model read: set the way mosh-server sets them, by writing the row above's last cell and
+// letting the terminal autowrap; cleared by a line feed into the row, which ends a soft
+// wrap), then the modes above, the cursor (re-creating a pending wrap) and the pen.
+// Repairing a blank terminal into B is a clone of B.
 //
 // We keep:
 //   display  a headless SwiftTerm fed exactly the bytes the app's terminal is fed, so it
@@ -210,13 +214,81 @@ final class HostScreens {
         while at != baseNum, let entry = tree[at] { ancestry.append(at); at = entry.parent }
         ancestry.reverse()
         let target = ancestry[max(0, ancestry.count - Self.maxHeld / 2)]
+        let before = Set(tree.keys)
         forget(before: target)
         if tree.count > Self.maxHeld {
             // Siblings pile up only if throwaway never moves; keep the newest ones.
             for key in tree.keys.sorted().prefix(tree.count - Self.maxHeld) where key != newest { tree.removeValue(forKey: key) }
             prune()
         }
+        if let dropped = before.subtracting(tree.keys).subtracting([baseNum]).max() { trimmedUpTo = max(trimmedUpTo, dropped) }
     }
+
+    /// The newest state dropped to keep the tree small although the server had not said
+    /// it would not refer to it again (0: none). A snapshot holds every state the server
+    /// may diff against only while this is below the server's throwaway_num.
+    private(set) var trimmedUpTo: UInt64 = 0
+
+    // MARK: Resuming (see Resume.swift)
+
+    struct Snapshot: Codable, Equatable {
+        struct Entry: Codable, Equatable {
+            var num: UInt64
+            var parent: UInt64
+            /// HostMessage encoding.
+            var host: Data
+        }
+        /// The base state's terminal size, number, and the bytes that turn a blank terminal
+        /// into it (cells, wraps, modes, cursor, pen).
+        var cols: Int
+        var rows: Int
+        var baseNum: UInt64
+        var base: Data
+        var tree: [Entry]
+        var newest: UInt64
+    }
+
+    func snapshot() -> Snapshot {
+        let blank = Self.makeTerminal(cols: base.cols, rows: base.rows, delegate: delegate)
+        let bytes = Self.repairBytes(from: blank, TerminalModes(), to: base, baseModes)
+        let entries = tree.keys.sorted().map { num in
+            Snapshot.Entry(num: num, parent: tree[num]!.parent, host: HostMessage.encode(tree[num]!.host))
+        }
+        return Snapshot(cols: base.cols, rows: base.rows, baseNum: baseNum, base: bytes, tree: entries, newest: newest)
+    }
+
+    /// Resets any terminal that only ever received mosh output (or a fresh one) to a blank
+    /// screen in the default modes, ready for repair bytes from a blank terminal.
+    static let resetForRestore: Data = {
+        let modes = TerminalModes.tracked.subtracting([25]).sorted().map { "\u{1b}[?\($0)l" }.joined()
+        return Data(("\u{1b}[0m\u{1b}[r\u{1b}[H\u{1b}[2J" + modes + "\u{1b}[?25h\u{1b}]0;\u{07}").utf8)
+    }()
+
+    /// The held states of `snapshot`, with the app's terminal `cols` x `rows`. The app gets
+    /// `restoreBytes`: they take its terminal (fresh, or one that only showed mosh output)
+    /// to the newest state; our display is fed the same.
+    init(restoring snapshot: Snapshot, cols: Int, rows: Int) throws {
+        holdOlderStates = true
+        display = Self.makeTerminal(cols: cols, rows: rows, delegate: delegate)
+        base = Self.makeTerminal(cols: snapshot.cols, rows: snapshot.rows, delegate: delegate)
+        Self.feed(base, &baseModes, snapshot.base)
+        baseNum = snapshot.baseNum
+        for entry in snapshot.tree {
+            tree[entry.num] = (entry.parent, try HostMessage.decode(entry.host))
+        }
+        newest = snapshot.newest
+        guard newest == baseNum || tree[newest] != nil else { throw ResumeSnapshotError.inconsistent("newest state not held") }
+        var (exact, exactModes) = clone(base, baseModes)
+        for step in path(to: newest) { Self.apply(step, to: exact, &exactModes) }
+        Self.feed(display, &displayModes, Self.resetForRestore)
+        let repair = Self.repairBytes(from: display, displayModes, to: exact, exactModes)
+        Self.feed(display, &displayModes, repair)
+        restoreBytes = Self.resetForRestore + repair
+        displayTrusted = exact.cols == cols && exact.rows == rows
+    }
+
+    /// What to feed the app's terminal first after a restore (empty otherwise).
+    private(set) var restoreBytes = Data()
 
     private static func apply(_ host: [HostInstruction], to terminal: Terminal, _ modes: inout TerminalModes) {
         for instruction in host {
@@ -299,6 +371,25 @@ final class HostScreens {
                 col = end + 1
             }
         }
+        // Rows that continue the row above (soft wraps). Escape sequences cannot set the
+        // flag; the terminal sets it when it autowraps, so write the last cell of the row
+        // above and then the row's first cell, as mosh-server does for wrapped rows. A
+        // line feed into a row clears it. Row 0's flag (a wrap from scrollback) is left.
+        for row in 1..<rows {
+            let want = isWrapped(b, row), have = isWrapped(a, row)
+            guard want != have else { continue }
+            if !want {
+                out += "\u{1b}[\(row);1H\n"
+                continue
+            }
+            let lastStart = cols >= 2 && cell(b, cols - 1, row - 1).width == 0 ? cols - 2 : cols - 1
+            out += "\u{1b}[\(row);\(lastStart + 1)H"
+            for c in [lastStart, 0].map({ ($0, $0 == 0 ? row : row - 1) }) {
+                let want = cell(b, c.0, c.1)
+                if want.attribute != pen { out += want.attribute.sgrSequence; pen = want.attribute }
+                out += want.width == 0 ? " " : want.text
+            }
+        }
         out += aModes.transition(to: bModes)
         let cursor = b.getCursorLocation()
         if cursor.x >= cols, cursor.y < rows {
@@ -317,6 +408,8 @@ final class HostScreens {
         return Data(out.utf8)
     }
 
+    private static func isWrapped(_ t: Terminal, _ row: Int) -> Bool { t.getLine(row: row)?.isWrapped == true }
+
     /// The first difference between two terminals, by everything diffs depend on.
     static func firstDifference(_ a: Terminal, _ aModes: TerminalModes, _ b: Terminal, _ bModes: TerminalModes) -> String? {
         guard a.cols == b.cols, a.rows == b.rows else { return "size \(a.cols)x\(a.rows) vs \(b.cols)x\(b.rows)" }
@@ -326,6 +419,9 @@ final class HostScreens {
             for col in 0..<a.cols where cell(a, col, row) != cell(b, col, row) {
                 return "cell \(col),\(row): \(cell(a, col, row)) vs \(cell(b, col, row))"
             }
+        }
+        for row in 1..<max(a.rows, 1) where isWrapped(a, row) != isWrapped(b, row) {
+            return "row \(row) wrapped \(isWrapped(a, row)) vs \(isWrapped(b, row))"
         }
         let p = a.getCursorLocation(), q = b.getCursorLocation()
         if p.x != q.x || p.y != q.y { return "cursor \(p) vs \(q)" }

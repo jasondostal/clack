@@ -31,8 +31,10 @@ struct MoshEffects {
     var overlay: PredictionOverlay?
     /// Open a fresh socket now (keep the old one briefly for replies in flight).
     var roam = false
-    /// The session is over (cleanly); nothing more will come out.
+    /// The session is over; nothing more will come out.
     var finished = false
+    /// Why it is over, if not cleanly (a resume that failed).
+    var error: MoshResumeError?
 
     mutating func merge(_ other: MoshEffects) {
         datagrams += other.datagrams
@@ -41,6 +43,7 @@ struct MoshEffects {
         if let o = other.overlay { overlay = o }
         roam = roam || other.roam
         finished = finished || other.finished
+        error = error ?? other.error
     }
 }
 
@@ -71,6 +74,18 @@ final class MoshClient {
     let session: MoshSession
     let screens: HostScreens
     let predictor = PredictionEngine()
+    let key: MoshKey
+    /// Identifies the session across resumes (Resume.swift).
+    let sessionID: UUID
+    private let generation: UInt64
+    /// Set when this client continues a suspended session.
+    private(set) var resume: ResumeControl?
+    /// The newest throwaway_num the server has sent: the newest of our acks it has.
+    private(set) var lastThrowaway: UInt64 = 0
+    /// A resumed client's window size, sent once the server has answered.
+    private var pendingResize: TerminalSize?
+    /// The server's first answer to a resume was its shutdown.
+    private var endedBeforeResume = false
     private let wallClock: () -> Date
     private(set) var stats = Stats()
 
@@ -92,8 +107,11 @@ final class MoshClient {
     private var remoteEnded = false
     private(set) var remoteSize: (cols: Int, rows: Int)?
 
-    init(key: MoshKey, size: TerminalSize, now: UInt64, holdOlderStates: Bool = true,
+    init(key: MoshKey, size: TerminalSize, now: UInt64, holdOlderStates: Bool = true, sessionID: UUID = UUID(),
          wallClock: @escaping () -> Date = Date.init) throws {
+        self.key = key
+        self.sessionID = sessionID
+        generation = 0
         session = try MoshSession(key: key, now: now)
         screens = HostScreens(cols: max(size.cols, 1), rows: max(size.rows, 1), holdOlderStates: holdOlderStates)
         self.wallClock = wallClock
@@ -101,14 +119,96 @@ final class MoshClient {
         session.queueResize(cols: max(size.cols, 1), rows: max(size.rows, 1))
     }
 
+    /// The store's secret for `snapshot`, checked against it.
+    static func secret(for snapshot: MoshResumeSnapshot, in store: MoshResumeStore) throws -> MoshResumeSecret {
+        guard snapshot.version == MoshResumeSnapshot.currentVersion else { throw MoshResumeError.snapshotInvalid("unknown version") }
+        let loaded: MoshResumeSecret?
+        do { loaded = try store.load(sessionID: snapshot.sessionID) } catch {
+            throw MoshResumeError.storeFailed(String(describing: error))
+        }
+        guard let secret = loaded else { throw MoshResumeError.snapshotInvalid("no secret stored for this session") }
+        guard secret.version == MoshResumeSecret.currentVersion, secret.sessionID == snapshot.sessionID else {
+            throw MoshResumeError.snapshotInvalid("the stored secret is not this session's")
+        }
+        guard secret.generation == snapshot.generation else { throw MoshResumeError.snapshotStale }
+        return secret
+    }
+
+    /// Continues a suspended session (see Resume.swift) in an app terminal of `size`.
+    init(resuming secret: MoshResumeSecret, snapshot: MoshResumeSnapshot, size: TerminalSize, now: UInt64,
+         store: MoshResumeStore, contactTimeout: UInt64, wallClock: @escaping () -> Date = Date.init) throws {
+        guard let key = MoshKey(printable: secret.key) else { throw MoshResumeError.snapshotInvalid("unreadable key") }
+        let state: ClientSnapshot
+        do { state = try ClientSnapshot.unpacked(snapshot.state) } catch { throw MoshResumeError.snapshotInvalid("unreadable state") }
+        self.key = key
+        sessionID = secret.sessionID
+        generation = secret.generation
+        let cols = max(size.cols, 1), rows = max(size.rows, 1)
+        session = try MoshSession(key: key, now: now, restoring: state.session, sequenceFloor: secret.sequenceFloor,
+                                  userStateFloor: secret.userStateFloor)
+        do {
+            screens = try HostScreens(restoring: state.screens, cols: cols, rows: rows)
+        } catch {
+            throw MoshResumeError.snapshotInvalid("inconsistent screens")
+        }
+        self.wallClock = wallClock
+        lastPortChoice = now
+        lastThrowaway = state.screens.baseNum
+        session.datagramBudget = state.datagramBudget
+        let control = ResumeControl(secret: secret, store: store, snapshotNewest: state.screens.newest,
+                                    snapshotEvents: session.eventCount, deadline: now + contactTimeout)
+        resume = control
+        session.sendGate = { control.allow($0) }
+        if cols != snapshot.cols || rows != snapshot.rows { pendingResize = TerminalSize(cols: cols, rows: rows) }
+        remoteSize = (snapshot.cols, snapshot.rows)
+    }
+
     /// The first effects: terminal setup bytes and the first datagram.
     func start(now: UInt64) -> MoshEffects {
         var effects = MoshEffects()
-        // Application cursor keys, as the reference client sets on its own terminal.
-        emit(Data("\u{1b}[?1h".utf8), local: true, into: &effects)
+        if resume != nil {
+            // The screen the server believes we hold, in the app's fresh terminal.
+            emit(screens.restoreBytes, local: false, into: &effects)
+        } else {
+            // Application cursor keys, as the reference client sets on its own terminal.
+            emit(Data("\u{1b}[?1h".utf8), local: true, into: &effects)
+        }
         effects.merge(service(now: now))
         return effects
     }
+
+    /// Freezes the client for a later resume and returns what that needs. From now on it
+    /// sends nothing at all, so nothing newer than the snapshot is ever acked or typed.
+    func suspend(now: UInt64, hostname: String, endpoint: MoshEndpoint, serverPID: Int?,
+                 takenAt: Date) throws -> MoshSuspendedSession {
+        guard !finished, !closing, !remoteEnded else { throw MoshResumeError.notResumable("the session is ending") }
+        guard session.heardFromServer else { throw MoshResumeError.notResumable("the server has not answered yet") }
+        guard screens.holdOlderStates else { throw MoshResumeError.notResumable("only the newest state is held") }
+        guard screens.trimmedUpTo < lastThrowaway || screens.trimmedUpTo == 0 else {
+            throw MoshResumeError.notResumable("a state the server may diff against was dropped")
+        }
+        finished = true
+        let state = ClientSnapshot(session: session.snapshot(), screens: screens.snapshot(), echoAck: predictor.echoAck,
+                                   datagramBudget: session.datagramBudget)
+        let reserved = resume?.secret
+        let secret = MoshResumeSecret(
+            version: MoshResumeSecret.currentVersion, sessionID: sessionID, key: key.printable,
+            generation: reserved?.generation ?? generation,
+            sequenceFloor: max(state.session.nextSeq, reserved?.sequenceFloor ?? 0),
+            userStateFloor: max(state.session.lastUserNum &+ 1, reserved?.userStateFloor ?? 0))
+        let size = remoteSize ?? (screens.display.cols, screens.display.rows)
+        let snapshot = MoshResumeSnapshot(
+            version: MoshResumeSnapshot.currentVersion, sessionID: sessionID, generation: secret.generation,
+            takenAt: takenAt, hostname: hostname, host: endpoint.host, port: endpoint.port, serverPID: serverPID,
+            cols: size.cols, rows: size.rows, state: try state.packed())
+        return MoshSuspendedSession(secret: secret, snapshot: snapshot)
+    }
+
+    /// Undoes `suspend` when its snapshot could not be kept (nothing was sent meanwhile).
+    func unsuspend() { finished = false }
+
+    /// For tests: the process dies here; nothing more is sent, not even a shutdown.
+    func killForTesting() { finished = true }
 
     var predictionDisplay: PredictionDisplay {
         get { predictor.mode }
@@ -142,6 +242,13 @@ final class MoshClient {
         if session.stats.datagramsReceived > authenticBefore {
             noteContact(now: now, into: &effects)
         }
+        if let throwaway = output.throwaway {
+            lastThrowaway = max(lastThrowaway, throwaway)
+            // The server's acked state is one we never had: another process acked it.
+            if let resume, !resume.resumed, throwaway > screens.newest, !screens.holds(throwaway) {
+                resume.fail(.serverRejected)
+            }
+        }
         if let applied = output.applied {
             let bytes = screens.apply(old: applied.oldNum, new: applied.newNum, host: output.host)
             emit(bytes, local: false, into: &effects)
@@ -155,8 +262,21 @@ final class MoshClient {
                 }
             }
             predictor.hostStateApplied(serverAck: applied.serverAck, echoAck: echo, truth: screens.display, now: now)
+            if let resume, !resume.resumed, !output.remoteShutdown {
+                resume.resumed = true
+                if let size = pendingResize {
+                    // Only now: a new event makes the snapshot single-use (Resume.swift).
+                    pendingResize = nil
+                    predictor.resized(frame: session.nextUserStateNum)
+                    session.queueResize(cols: size.cols, rows: size.rows)
+                }
+            }
         }
-        if output.remoteShutdown { remoteEnded = true }
+        if output.remoteShutdown {
+            remoteEnded = true
+            // A resume that finds the session over is a failed resume (the ack still goes out).
+            if let resume, !resume.resumed { endedBeforeResume = true }
+        }
         effects.merge(service(now: now))
         return effects
     }
@@ -219,11 +339,21 @@ final class MoshClient {
     func service(now: UInt64) -> MoshEffects {
         guard !finished else { return MoshEffects() }
         var effects = MoshEffects()
+        if let resume {
+            if !resume.resumed && !remoteEnded && now >= resume.deadline {
+                resume.fail(session.heardFromServer ? .serverRejected : .noAnswer)
+            }
+            if let failure = resume.failure { return finish(failure) }
+        }
         let datagrams = session.tick(now: now)
         effects.datagrams += datagrams
+        if let failure = resume?.failure {
+            effects.merge(finish(failure))
+            return effects
+        }
 
         if remoteEnded && session.ackedServerShutdown {
-            effects.merge(finish())
+            effects.merge(finish(endedBeforeResume ? .sessionEnded : nil))
             return effects
         }
         if closing {
@@ -261,6 +391,7 @@ final class MoshClient {
     func waitTime(now: UInt64) -> UInt64 {
         guard !finished else { return .max }
         var next = now + session.waitTime(now: now)
+        if let resume, !resume.resumed { next = min(next, resume.deadline) }
         if closing {
             next = min(next, closeDeadline)
         } else {
@@ -303,17 +434,18 @@ final class MoshClient {
         var overlay = predictor.overlay(truth: screens.display, afterOutput: outputCount)
         overlay.afterResizes = resizesTaken
         if overlay.isEmpty && lastOverlay.isEmpty { return }
-        if overlay.cells == lastOverlay.cells && overlay.cursor == lastOverlay.cursor
-            && overlay.afterResizes == lastOverlay.afterResizes { return }
-        if overlay.isEmpty { overlay.afterOutput = outputCount }
+        // A non-empty overlay goes out again after every output event, so the one the
+        // app holds always names the screen it was computed for.
+        if overlay == lastOverlay { return }
         lastOverlay = overlay
         effects.overlay = overlay
     }
 
-    private func finish() -> MoshEffects {
+    private func finish(_ error: MoshResumeError? = nil) -> MoshEffects {
         finished = true
         var effects = MoshEffects()
         effects.finished = true
+        effects.error = error
         return effects
     }
 

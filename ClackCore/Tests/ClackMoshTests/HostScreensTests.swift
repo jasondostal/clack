@@ -113,6 +113,34 @@ final class HostScreensTests: XCTestCase {
         }
     }
 
+    /// Which rows continue the row above (soft wraps) is part of the screen: the app's
+    /// terminal reflows and selects by it, and the prediction engine finds wrapped shell
+    /// lines by it. Repairs must set and clear it, in the app's terminal too.
+    func testRepairReproducesSoftWraps() {
+        func flags(_ t: Terminal) -> [Bool] { (0..<t.rows).map { t.getLine(row: $0)?.isWrapped == true } }
+        let long = String(repeating: "abcdefghij", count: 5)
+        let cases: [(base: String, display: String, server: String)] = [
+            ("$ ", long, "\r\n" + long),                       // the display wraps rows 0-1; the truth wraps 1-2
+            ("$ " + long, "\r\nshort", "\u{1b}[3;1Hxyz"),     // keep row 1's wrap, drop nothing
+            ("\u{1b}[2;1H" + long + long, "\u{1b}[H\u{1b}[2J", "zz"), // truth keeps two wraps the display cleared
+            ("$ ", "\u{1b}[2;1H" + long, "\u{1b}[5;1H日本語" + long), // wraps with wide characters around them
+        ]
+        for (i, c) in cases.enumerated() {
+            let screens = HostScreens(cols: 20, rows: 8)
+            let app = Terminal(delegate: SilentTerminalDelegate(), options: TerminalOptions(cols: 20, rows: 8, scrollback: 50))
+            let truth = Terminal(delegate: SilentTerminalDelegate(), options: TerminalOptions(cols: 20, rows: 8, scrollback: 0))
+            app.feed(byteArray: [UInt8](screens.apply(old: 0, new: 1, host: [.hostBytes(Data(c.base.utf8))])))
+            app.feed(byteArray: [UInt8](screens.apply(old: 1, new: 2, host: [.hostBytes(Data(c.display.utf8))])))
+            app.feed(byteArray: [UInt8](screens.apply(old: 1, new: 3, host: [.hostBytes(Data(c.server.utf8))])))
+            truth.feed(text: c.base + c.server)
+            XCTAssertEqual(screens.stats.repairs, 1)
+            XCTAssertNil(screens.displayDifference(), "case \(i)")
+            XCTAssertEqual(flags(app), flags(truth), "case \(i): the app's wrapped rows")
+            XCTAssertEqual(SimHarness.screenText(app), SimHarness.screenText(truth), "case \(i)")
+            XCTAssertNil(screens.cloneDifference(), "case \(i): a clone from blank has the same wraps")
+        }
+    }
+
     func testSingleStateModeHoldsOnlyNewest() {
         let screens = HostScreens(cols: 20, rows: 5, holdOlderStates: false)
         _ = screens.apply(old: 0, new: 1, host: [.hostBytes(Data("a".utf8))])
