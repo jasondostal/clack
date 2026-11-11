@@ -13,3 +13,11 @@ Key click sound
   File:    Clack/Resources/Sounds/key-click.wav
   Source:  synthesised by tools/sounds/make_click.py (no samples used); the project's own work.
   Licence: CC0 1.0 (public domain dedication).
+
+App icon (AppIcon, and the alternate AppIcon-Esc)
+  Files:   Clack/Resources/Assets.xcassets/AppIcon.appiconset/*.png,
+           Clack/Resources/Assets.xcassets/AppIcon-Esc.appiconset/*.png
+  Source:  drawn procedurally by tools/icon/make_icon.py (no third-party art); the
+           "esc" legend of the alternate is set in the bundled JetBrains Mono NL Bold
+           (SIL OFL 1.1 allows using the font to produce images).
+  Licence: CC0 1.0 (public domain dedication), the project's own work.
