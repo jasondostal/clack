@@ -2,7 +2,7 @@
 
 In order. DONE-IN-REPO: prepared here, nothing to do but check. TODO-OWNER: a hand step
 in Xcode or App Store Connect. DECISION-NEEDED: the owner's call; a recommendation is
-given.
+given. DONE-IN-ASC: already entered in App Store Connect.
 
 ## Before archiving
 
@@ -44,38 +44,40 @@ given.
 
 ## App Store Connect: app record
 
-10. TODO-OWNER: New App: platform iOS, name `Clack: SSH & Mosh Terminal` (name.txt),
-    primary language English (U.S.), bundle ID `dev.ducktyping.clack`, SKU of your choice
-    (e.g. `clack-ios`), full access.
-11. TODO-OWNER: App Information: subtitle `Sessions that survive sleep` (subtitle.txt);
-    category Developer Tools, secondary Utilities (category.md); age rating answers from
-    age-rating.md (all None/No, expected lowest rating); copyright line (urls.md).
-12. TODO-OWNER: App Privacy: privacy policy URL (urls.md has suggested text; needs a
-    hosted page), then data collection: **Data Not Collected** (app-privacy.md).
-13. DECISION-NEEDED: price. Recommendation: a one-time paid price, no in-app purchase
-    (there is none in the code, and adding one later needs an IAP setup).
-14. TODO-OWNER: Pricing and Availability: deselect **France** (owner's decision,
-    export-compliance.md). DECISION-NEEDED on the same page: "iPhone and iPad Apps on
-    Apple Silicon Macs" and visionOS availability. The app is iPhone-only
-    (TARGETED_DEVICE_FAMILY 1, portrait + landscape left/right, UIRequiresFullScreen);
-    it will also run on iPad in compatibility mode, which cannot be turned off for an
-    iPhone app. Recommendation: untick Mac and Vision Pro for 1.0 (untested there; the
-    keycap row assumes a touch keyboard).
+Items marked DONE-IN-ASC were entered through the App Store Connect API on 2026-11-11.
+
+10. DONE-IN-ASC: the app record exists (name `Clack: SSH & Mosh Terminal`, bundle ID
+    `dev.ducktyping.clack`, English (U.S.)).
+11. DONE-IN-ASC: subtitle `Sessions that survive sleep`; category Developer Tools,
+    secondary Utilities; age rating answers (all None/No); copyright `2026 Jason Dostal`;
+    content rights: contains third-party content with the rights to use it (the bundled
+    JetBrains Mono font, under the OFL).
+12. TODO-OWNER: App Privacy. The privacy policy URL needs a hosted page first (urls.md
+    has the text; the owner's other apps use `https://ducktyping.dev/<app>/privacy/`,
+    and `https://ducktyping.dev/clack/privacy/` does not exist yet). Then data
+    collection: **Data Not Collected** (app-privacy.md). The privacy answers have no
+    API; they are entered in App Store Connect by hand.
+13. DONE-IN-ASC (owner): price is free everywhere. There is no in-app purchase.
+14. DONE-IN-ASC (owner): France is not available; the other 174 territories are.
+    TODO-OWNER: the 27 EU territories show "trader status not provided" (the EU Digital
+    Services Act declaration, in Business on the account). Until it is given, the app
+    is not distributed in the EU. DECISION-NEEDED on the availability page: "iPhone
+    and iPad Apps on Apple Silicon Macs" and visionOS. Recommendation: untick both for
+    1.0 (untested there; the keycap row assumes a touch keyboard).
 
 ## App Store Connect: version 1.0
 
-15. DONE-IN-REPO: screenshots, 6.9-inch iPhone, 10 shots (regenerated for the final feature set): docs/store/screenshots/iphone-6.9/
-    (order and notes in screenshots.md). TODO-OWNER: upload; confirm the current required
-    sizes on the page (no iPad set needed for an iPhone-only app).
-16. DONE-IN-REPO: promotional text (promotional-text.txt, 168/170), description
-    (description.txt, 2765/4000), keywords (keywords.txt, 100/100).
-17. TODO-OWNER: support URL and marketing URL (urls.md, both TODO).
-18. Note: What's New is not shown for a first version; whats-new.txt is for when the
-    field appears (it may not for 1.0).
-19. TODO-OWNER: select the uploaded build; answer the export compliance questions from
-    export-compliance.md.
-20. TODO-OWNER: App Review Information: contact details (ASC only, not in the repo); sign-in
-    required: No; notes from review-notes.txt, filling or deleting its TODO test-server
-    paragraph. Recommendation: no test server needed, the demo covers the UI, but one
-    makes a rejection under guideline 2.1 less likely.
+15. DONE-IN-ASC: ten 6.9-inch iPhone screenshots uploaded in order (screenshots.md),
+    all processed. No iPad set is needed for an iPhone-only app.
+16. DONE-IN-ASC: promotional text, description and keywords, from the files here.
+17. TODO-OWNER: support URL and marketing URL: both need a page first
+    (`https://ducktyping.dev/clack/` by the pattern of the other apps; it does not
+    exist yet).
+18. Note: What's New is not shown for a first version; whats-new.txt is for 1.0.1.
+19. TODO-OWNER: after the build is uploaded, select it and answer the export
+    compliance questions from export-compliance.md.
+20. DONE-IN-ASC: App Review Information: contact details (the same as the owner's other
+    apps), sign-in required: No, notes from review-notes.txt with no test server.
+    Optional: add a throwaway test server to the notes; the demo covers the UI, but a
+    server makes a rejection under guideline 2.1 less likely.
 21. TODO-OWNER: version release: manual or automatic; then Add for Review / Submit.

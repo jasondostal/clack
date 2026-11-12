@@ -1,12 +1,11 @@
 Clack is an SSH and mosh client: it connects to servers the user owns or administers. It has no account, no in-app purchase, no server of its own and collects no data.
 
 TRYING IT WITHOUT A SERVER
-On first launch the Hosts screen is empty. Tap "Try the demo" (also in the ... menu as "Demo session"). The demo is a terminal session that runs on the device with no network: type to see input echoed, try the key row above the keyboard (esc, ctrl, tab, arrows, symbols), pinch to change the text size, and type "help" for its commands, for example "ls -la" or "colors". The folder key in the session bar opens Files on a demo file tree; "Demo files" in the ... menu opens it too (browse, preview, share, upload, new folder, rename, delete all work on the in-memory tree). The snippets key (list icon) sends saved commands.
+On first launch the Hosts screen is empty. Tap "Try the demo" (also in the ... menu as "Demo session"). The demo is a terminal session that runs on the device with no network: type to see input echoed, try the key row above the keyboard (esc, ctrl, tab, arrows, symbols), pinch to change the text size, and type "help" for its commands, for example "ls -la" or "colors". Tap the session name at the top left for the session menu: Find searches the scrollback (type "scrollback 500" first for some), Files opens a demo file tree ("Demo files" in the ... menu opens it too; browse, preview, share, upload, new folder, rename and delete all work on the in-memory tree), and Hosts leaves the session running so you can come back to it. The snippets key (list icon) sends saved commands. Type "links" for addresses to tap: Clack shows the whole address before opening anything.
 
 Keys (... menu > Keys > New) can be generated without a server: an Ed25519 key, or a Secure Enclave key, which on a device with Face ID can be set to ask for Face ID on each use (the Face ID prompt appears when the key is used to sign in to a server).
 
 TRYING IT WITH A SERVER
-TODO-OWNER: if you want to give review a test server, put its address, user name and password here (a throwaway account on a disposable host), and say whether mosh-server is installed on it. Otherwise delete this paragraph.
 Any SSH server works: tap +, enter the host, port 22, user name and password, choose SSH, Save, then tap the host. The first connection shows the server's host key fingerprint to trust.
 Mosh needs mosh-server installed on the host and UDP ports 60000-61000 open to the phone; Clack starts mosh-server over SSH, then talks to it over UDP. With mosh, lock the phone or switch networks and come back: the session continues.
 
