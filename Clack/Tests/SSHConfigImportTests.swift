@@ -487,6 +487,59 @@ final class SSHImportPlanTests: XCTestCase {
         XCTAssertEqual(p.entries.first?.otherAliases, ["www"])
     }
 
+    private let severalWaysIn = """
+        Host box
+            HostName 192.0.2.33
+            User ops
+        Host box-web
+            HostName 192.0.2.33
+            User ops
+            LocalForward 8080 127.0.0.1:8080
+        Host far
+            HostName 192.0.2.32
+            User ops
+        Host far-via-box
+            HostName 192.0.2.32
+            User ops
+            ProxyJump box
+        """
+
+    func testSeveralNamesForAnAddressOnlyMatchASavedHostOfTheSameName() throws {
+        // First import: the user already has BOX and FAR saved under their own names.
+        let box = HostProfile(name: "BOX", hostname: "192.0.2.33", username: "ops", auth: .password, carrier: .mosh)
+        let far = HostProfile(name: "Far", hostname: "192.0.2.32", username: "ops", auth: .password, carrier: .mosh)
+        let p = plan(severalWaysIn, existing: [box, far])
+        XCTAssertEqual(p.duplicate(of: try XCTUnwrap(entry(p, "box")), SSHImportChoices())?.id, box.id)
+        XCTAssertEqual(p.duplicate(of: try XCTUnwrap(entry(p, "far")), SSHImportChoices())?.id, far.id)
+        XCTAssertNil(p.duplicate(of: try XCTUnwrap(entry(p, "box-web")), SSHImportChoices()), "another way in, not the saved host")
+        XCTAssertNil(p.duplicate(of: try XCTUnwrap(entry(p, "far-via-box")), SSHImportChoices()))
+        let changes = p.changes(SSHImportChoices())
+        XCTAssertEqual(Set(changes.created.map(\.name)), ["box-web", "far-via-box"])
+        XCTAssertTrue(changes.updated.isEmpty)
+        // far-via-box goes through the SAVED box (the skipped duplicate), not a new one.
+        XCTAssertEqual(changes.created.first { $0.name == "far-via-box" }?.jumpHostID, box.id)
+    }
+
+    func testImportingAgainUpdatesEachHostUnderItsOwnName() throws {
+        let first = plan(severalWaysIn).changes(SSHImportChoices()).created
+        XCTAssertEqual(first.count, 4)
+        let p = plan(severalWaysIn, existing: first)
+        var choices = SSHImportChoices()
+        for item in p.entries {
+            XCTAssertEqual(p.duplicate(of: item, choices)?.name, item.name, "\(item.name) is matched to the host saved as \(item.name)")
+            choices.duplicates[item.id] = .update
+        }
+        let changes = p.changes(choices)
+        XCTAssertTrue(changes.created.isEmpty)
+        // Only hosts the config would change are listed; here nothing changed, so every
+        // one that is listed must still be itself (none took another's settings).
+        let saved = Dictionary(uniqueKeysWithValues: first.map { ($0.id, $0) })
+        XCTAssertEqual(Set(changes.updated.map(\.id)).count, changes.updated.count, "no saved host is updated twice")
+        for host in changes.updated {
+            XCTAssertEqual(host, saved[host.id], "\(host.name) is unchanged by importing the same config again")
+        }
+    }
+
     func testNamesForOneBoxThatConnectDifferentlyAreSeparateHosts() throws {
         let p = plan("""
         Host box

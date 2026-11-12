@@ -119,12 +119,28 @@ struct SSHImportPlan {
         return fallback.isEmpty || fallback.contains(where: \.isWhitespace) ? nil : fallback
     }
 
-    /// The saved host this one is the same as (hostname without case, port, user).
+    /// The saved host this one is the same as: same hostname (without case), port and
+    /// user, and then
+    /// - the saved host with this entry's name, when there is one (several saved hosts
+    ///   can share an address: `box` and `box-tunnel`); otherwise
+    /// - nothing, when the config has other names for the same address: those are
+    ///   different ways in, and only a host saved under the same name is "the same"
+    ///   (else every one of them would be taken for, and update, the first saved host);
+    /// - the first saved host at that address, when this is the config's only name for it
+    ///   (a host renamed in Clack is still that host).
     func duplicate(of entry: SSHImportEntry, _ choices: SSHImportChoices) -> HostProfile? {
         guard let user = user(for: entry, choices) else { return nil }
-        return existing.first {
-            $0.hostname.caseInsensitiveCompare(entry.hostname) == .orderedSame && $0.port == entry.port && $0.username == user
+        func sameAddress(_ hostname: String, _ port: Int, _ username: String?) -> Bool {
+            hostname.caseInsensitiveCompare(entry.hostname) == .orderedSame && port == entry.port && username == user
         }
+        let saved = existing.filter { sameAddress($0.hostname, $0.port, $0.username) }
+        guard !saved.isEmpty else { return nil }
+        let names = ([entry.name] + entry.otherAliases).map { $0.lowercased() }
+        if let named = saved.first(where: { names.contains($0.displayName.lowercased()) }) { return named }
+        let hasSibling = entries.contains {
+            $0.id != entry.id && sameAddress($0.hostname, $0.port, self.user(for: $0, choices))
+        }
+        return hasSibling ? nil : saved.first
     }
 
     func duplicateChoice(for entry: SSHImportEntry, _ choices: SSHImportChoices) -> SSHImportDuplicateChoice? {
@@ -188,7 +204,9 @@ struct SSHImportPlan {
                     host.port = entry.port
                     host.username = user
                     if entry.setsJump { host.jumpHostID = jump == saved.id ? nil : jump }
-                    if !entry.forwards.isEmpty { host.forwards = entry.forwards }
+                    // The same rules again keep the saved ones (their ids and labels).
+                    let rule: (PortForward) -> String = { "\($0.kind.rawValue):\($0.localPort):\($0.destinationHost.lowercased()):\($0.destinationPort)" }
+                    if !entry.forwards.isEmpty, entry.forwards.map(rule) != host.forwards.map(rule) { host.forwards = entry.forwards }
                     if let command = entry.startupCommand { host.startupCommand = command }
                     if let keyID = entry.keyID { host.auth = .key(id: keyID) }
                     if let agent = entry.forwardAgent { _ = SSHConfigImporter.applyForwardAgent(agent, to: &host) }
