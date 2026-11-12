@@ -31,6 +31,7 @@ extension SessionAttention {
         case .ended: return "stop.circle"
         case .signIn: return "key.fill"
         case .hostKey: return "exclamationmark.shield.fill"
+        case .agentSign: return AgentGlyph.symbol
         }
     }
 }
@@ -248,6 +249,7 @@ private struct SessionMenuRow: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                         CarrierBadge(label: summary.carrier)
+                        if summary.forwardsAgent { AgentGlyph() }
                     }
                     HStack(spacing: 5) {
                         if let attention = summary.attention {
@@ -277,7 +279,7 @@ private struct SessionMenuRow: View {
         }
         .buttonStyle(PressDimStyle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(summary.title), over \(summary.carrier), \(summary.status)")
+        .accessibilityLabel("\(summary.title), over \(summary.carrier)\(summary.forwardsAgent ? ", forwarding your keys" : ""), \(summary.status)")
         .accessibilityHint(summary.isOnScreen ? "On screen now" : "Switches to this session")
         .accessibilityAddTraits(summary.isOnScreen ? [.isButton, .isSelected] : .isButton)
     }

@@ -31,6 +31,7 @@ struct HostEditorView: View {
     @State private var group: String?
     @State private var editingForward: ForwardEdit?
     @State private var showingLiveForwards = false
+    @State private var agentForwarding: AgentForwarding = .off
     @ObservedObject private var forwardsRegistry = ForwardsRegistry.shared
     @State private var keys: [StoredKeyInfo] = []
     @State private var importingKey = false
@@ -67,12 +68,15 @@ struct HostEditorView: View {
         var jumpHostID: UUID?
         var forwards: [PortForward]
         var group: String?
+        var agentForwarding: AgentForwarding = .off
     }
 
     private var snapshot: Snapshot {
-        Snapshot(name: name, hostname: hostname, port: port, username: username, password: password,
-                 command: startupCommand, usesKey: usesKey, keyID: keyID, carrier: carrier,
-                 jumpHostID: jumpHostID, forwards: forwards, group: group)
+        var snapshot = Snapshot(name: name, hostname: hostname, port: port, username: username, password: password,
+                                command: startupCommand, usesKey: usesKey, keyID: keyID, carrier: carrier,
+                                jumpHostID: jumpHostID, forwards: forwards, group: group)
+        snapshot.agentForwarding = agentForwarding
+        return snapshot
     }
 
     /// A forward being added (nil rule) or edited, for the rule editor sheet.
@@ -130,6 +134,8 @@ struct HostEditorView: View {
                         authSection
                         commandSection
                         forwardsSection.id(EditorSection.forwards)
+                        AgentForwardingSection(setting: $agentForwarding, carrier: carrier,
+                                               signInKeyID: usesKey ? keyID : nil, keys: keys).id(EditorSection.agent)
                     }
                     .padding(.horizontal, Space.gutter)
                     .padding(.top, Space.m)
@@ -243,6 +249,7 @@ struct HostEditorView: View {
 
     enum EditorSection: String, Hashable {
         case route, forwards, group
+        case agent
     }
 
     private var jumpChoices: [HostProfile] {
@@ -510,6 +517,7 @@ struct HostEditorView: View {
             jumpHostID = source.jumpHostID
             forwards = source.forwards
             group = source.group
+            agentForwarding = source.agentForwarding
             switch source.auth {
             case .password: usesKey = false
             case .key(let id): usesKey = true; keyID = id
@@ -558,6 +566,7 @@ struct HostEditorView: View {
         host.jumpHostID = jumpHostID == host.id ? nil : jumpHostID
         host.forwards = forwards
         host.group = group
+        host.agentForwarding = agentForwarding
         do {
             if usesKey {
                 try await CredentialStore.shared.deletePassword(hostID: host.id)

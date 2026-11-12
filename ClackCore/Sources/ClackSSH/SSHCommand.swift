@@ -16,6 +16,8 @@ public struct SSHCommandResult: Sendable, Equatable {
     /// traffic, such as mosh's UDP, here rather than re-resolving the host name.
     public var remoteAddress: String?
     public var remotePort: Int?
+    /// Whether the command's session forwarded an agent (`run`'s `agent`).
+    public var agentForwarding: SSHAgentForwardingStatus = .off
 
     public init(stdout: Data = Data(), stderr: Data = Data(), exitStatus: Int? = nil, exitSignal: String? = nil, remoteAddress: String? = nil, remotePort: Int? = nil) {
         self.stdout = stdout
@@ -45,6 +47,9 @@ public enum SSHCommand {
     ///   closes; connecting and the handshake have their own limits, and time spent in
     ///   `validateHostKey` (a user deciding) is not counted.
     ///
+    /// - `agent`: forward an agent to the command (`ssh -A`), as for a terminal session;
+    ///   nil (the default, and what mosh's bootstrap passes) asks for none.
+    ///
     /// Throws `TransportError` for connect/auth/host-key failures and for a connection
     /// lost mid-command, and `SSHCommandTimedOut` when the timeout expires.
     public static func run(
@@ -55,11 +60,12 @@ public enum SSHCommand {
         command: String,
         stdin: Data? = nil,
         timeout: TimeInterval = 30,
-        options: SSHOptions = .default
+        options: SSHOptions = .default,
+        agent: SSHAgentForwarding? = nil
     ) async throws -> SSHCommandResult {
         try await run(
             host: host, credential: credential, knownHostKey: knownHostKey, validateHostKey: validateHostKey,
-            command: command, stdin: stdin, timeout: timeout, options: options, hooks: ConnectHooks()
+            command: command, stdin: stdin, timeout: timeout, options: options, agent: agent, hooks: ConnectHooks()
         )
     }
 
@@ -72,6 +78,7 @@ public enum SSHCommand {
         stdin: Data?,
         timeout: TimeInterval,
         options: SSHOptions,
+        agent: SSHAgentForwarding? = nil,
         hooks: ConnectHooks
     ) async throws -> SSHCommandResult {
         let connection = try await SSHConnection.establish(
@@ -86,6 +93,7 @@ public enum SSHCommand {
         return try await withTaskCancellationHandler {
             let session = try await connection.openSession(handler)
             SSHConnection.sendEnvironment(options.environment, on: session)
+            let agentReply = agent.map { connection.requestAgentForwarding($0, on: session, handler: handler) }
             let accepted: Bool
             do {
                 accepted = try await handler.request(SSHChannelRequestEvent.ExecRequest(command: command, wantReply: true), on: session).get()
@@ -93,6 +101,7 @@ public enum SSHCommand {
                 throw TransportError.connectFailed("The session closed while it was being set up (\(ErrorText.protocolFailure(error))).")
             }
             guard accepted else { throw TransportError.connectFailed("The server refused to run the command.") }
+            let agentStatus = await SSHConnection.agentStatus(agentReply, agent: agent)
 
             let deadline = loop.scheduleTask(in: .nanoseconds(Int64(max(timeout, 0) * 1_000_000_000))) {
                 collector.timedOut(seconds: timeout)
@@ -113,6 +122,7 @@ public enum SSHCommand {
             var result = try collector.result()
             result.remoteAddress = connection.remoteAddress
             result.remotePort = connection.remotePort
+            result.agentForwarding = agentStatus
             return result
         } onCancel: {
             connection.close()

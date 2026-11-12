@@ -56,6 +56,7 @@ enum DebugSeeding {
         }
         ForwardingSeeding.apply(to: hosts)
         HostsSeeding.apply(to: hosts, activity: activity)
+        AgentLaunchOptions.seed(hosts)
     }
 
     /// Example keys for the keys screens: placeholder text in the OpenSSH armour, never

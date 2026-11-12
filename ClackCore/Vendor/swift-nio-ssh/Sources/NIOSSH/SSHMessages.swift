@@ -227,6 +227,7 @@ extension SSHMessage {
             case session
             case forwardedTCPIP(ForwardedTCPIP)
             case directTCPIP(DirectTCPIP)
+            case agentForwarding  // CLACK PATCH (agent forwarding): "auth-agent@openssh.com", no extra fields
         }
 
         struct ForwardedTCPIP: Equatable {
@@ -325,6 +326,7 @@ extension SSHMessage {
             case windowChange(WindowChange)
             case xonXoff(Bool)
             case signal(String)
+            case agentForwarding  // CLACK PATCH (agent forwarding): "auth-agent-req@openssh.com", no extra fields
             case unknown
         }
 
@@ -942,6 +944,9 @@ extension ByteBuffer {
                     )
                 )
 
+            case SSHMessage.agentForwardingChannelType:  // CLACK PATCH (agent forwarding)
+                type = .agentForwarding
+
             default:
                 throw NIOSSHError.unknownPacketType(diagnostic: "Channel request with \(typeRawValue)")
             }
@@ -1167,6 +1172,8 @@ extension ByteBuffer {
                     return nil
                 }
                 type = .signal(signalName)
+            case SSHMessage.agentForwardingRequestType:  // CLACK PATCH (agent forwarding)
+                type = .agentForwarding
             default:
                 type = .unknown
             }
@@ -1516,6 +1523,9 @@ extension ByteBuffer {
 
         case .directTCPIP:
             writtenBytes += self.writeSSHString("direct-tcpip".utf8)
+
+        case .agentForwarding:  // CLACK PATCH (agent forwarding)
+            writtenBytes += self.writeSSHString(SSHMessage.agentForwardingChannelType.utf8)
         }
 
         writtenBytes += self.writeInteger(message.senderChannel)
@@ -1539,6 +1549,9 @@ extension ByteBuffer {
             writtenBytes += self.writeInteger(UInt32(data.portToConnectTo))
             writtenBytes += self.writeSSHString((data.originatorAddress.ipAddress ?? "<nio-error>").utf8)
             writtenBytes += self.writeInteger(UInt32(data.originatorAddress.port ?? -1))
+
+        case .agentForwarding:  // CLACK PATCH (agent forwarding)
+            break
         }
 
         return writtenBytes
@@ -1633,6 +1646,8 @@ extension ByteBuffer {
             writtenBytes += self.writeSSHString("xon-xoff".utf8)
         case .signal:
             writtenBytes += self.writeSSHString("signal".utf8)
+        case .agentForwarding:  // CLACK PATCH (agent forwarding)
+            writtenBytes += self.writeSSHString(SSHMessage.agentForwardingRequestType.utf8)
         case .unknown:
             preconditionFailure()
         }
@@ -1672,6 +1687,8 @@ extension ByteBuffer {
             writtenBytes += self.writeSSHBoolean(clientCanDo)
         case .signal(let name):
             writtenBytes += self.writeSSHString(name.utf8)
+        case .agentForwarding:  // CLACK PATCH (agent forwarding)
+            break
         case .unknown:
             preconditionFailure()
         }

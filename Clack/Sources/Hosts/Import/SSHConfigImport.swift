@@ -262,12 +262,12 @@ enum SSHConfigImporter {
         return plan
     }
 
-    /// ForwardAgent: Clack's host has no field for it yet (the agent-forwarding work adds
-    /// `HostProfile.forwardAgent`). Returns whether it was carried over; until then the
-    /// preview lists it as not imported.
-    ///
-    /// ONE-LINE CHANGE once the field exists: make the body
-    /// `host.forwardAgent = value; return true`.
+    /// ForwardAgent is deliberately NOT carried over, although the host has a field for
+    /// it (`HostProfile.agentForwarding`): agent forwarding lets the server use the
+    /// phone's keys, so in Clack it is switched on per host, by hand, in the editor. A
+    /// pasted config (often `Host *` / `ForwardAgent yes`) must not turn it on for a
+    /// batch of hosts. Returns whether it was carried over; the preview lists it as not
+    /// imported.
     static func applyForwardAgent(_ value: Bool, to host: inout HostProfile) -> Bool {
         false
     }

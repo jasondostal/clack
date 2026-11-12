@@ -350,6 +350,8 @@ extension SSHChannelRequestEvent {
             return LocalFlowControlRequest(clientCanDo: clientCanDo)
         case .signal(let signalName):
             return SignalRequest(signal: signalName)
+        case .agentForwarding:  // CLACK PATCH (agent forwarding): see Agent+Clack.swift
+            return AgentForwardingRequest(wantReply: message.wantReply)
         case .unknown:
             return nil
         }

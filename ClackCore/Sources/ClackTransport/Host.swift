@@ -22,12 +22,15 @@ public struct HostProfile: Identifiable, Equatable, Sendable, Codable {
     public var forwards: [PortForward]
     /// The group the host is listed under ("work", "homelab"); nil = ungrouped.
     public var group: String?
+    /// SSH agent forwarding to this host: off unless turned on here (see `AgentForwarding`).
+    public var agentForwarding: AgentForwarding
 
     public init(
         id: UUID = UUID(), name: String, hostname: String, port: Int = 22,
         username: String, auth: AuthMethod, startupCommand: String? = nil,
         carrier: Carrier = .ssh, jumpHostID: UUID? = nil, forwards: [PortForward] = [],
-        group: String? = nil
+        group: String? = nil,
+        agentForwarding: AgentForwarding = .off
     ) {
         self.id = id
         self.name = name
@@ -40,6 +43,7 @@ public struct HostProfile: Identifiable, Equatable, Sendable, Codable {
         self.jumpHostID = jumpHostID
         self.forwards = forwards
         self.group = group
+        self.agentForwarding = agentForwarding
     }
 
     /// The name shown for this host: its name, or the hostname when it has none.
@@ -47,6 +51,7 @@ public struct HostProfile: Identifiable, Equatable, Sendable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, hostname, port, username, auth, startupCommand, carrier, jumpHostID, forwards, group
+        case agentForwarding
     }
 
     // Hosts saved before `carrier` existed decode as plain SSH; before jump hosts and
@@ -65,6 +70,8 @@ public struct HostProfile: Identifiable, Equatable, Sendable, Codable {
         jumpHostID = try c.decodeIfPresent(UUID.self, forKey: .jumpHostID)
         forwards = (try c.decodeIfPresent([Lossy<PortForward>].self, forKey: .forwards) ?? []).compactMap(\.value)
         group = try c.decodeIfPresent(String.self, forKey: .group)
+        // Before agent forwarding: off. One that doesn't read is off too (the safe reading).
+        agentForwarding = (try? c.decodeIfPresent(AgentForwarding.self, forKey: .agentForwarding)) ?? .off
     }
 
     // A host without a jump host, forwards or a group encodes exactly as before they existed.
@@ -81,6 +88,8 @@ public struct HostProfile: Identifiable, Equatable, Sendable, Codable {
         try c.encodeIfPresent(jumpHostID, forKey: .jumpHostID)
         if !forwards.isEmpty { try c.encode(forwards, forKey: .forwards) }
         try c.encodeIfPresent(group, forKey: .group)
+        // A host that never had agent forwarding set encodes exactly as before it existed.
+        if agentForwarding != .off { try c.encode(agentForwarding, forKey: .agentForwarding) }
     }
 }
 

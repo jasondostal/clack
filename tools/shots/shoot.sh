@@ -330,6 +330,22 @@ xcrun simctl status_bar "$DEVICE" clear >/dev/null 2>&1 || true
     shoot group-rename "${GROUPED[@]}" -debugGroupName work
     xcrun simctl terminate "$DEVICE" "$BUNDLE" >/dev/null 2>&1 || true
     xcrun simctl status_bar "$DEVICE" clear >/dev/null 2>&1 || true
+
+
+    # --- Agent forwarding (see Clack/Sources/Agent/AgentLaunchOptions.swift) ---
+    # The editor's Forward agent row off, on (ask, the sign-in key offered), its Keys
+    # offered panel, and on a mosh host (the note); on the demo transport, a session
+    # forwarding with the Allow card up, and the Sessions menu's key glyph.
+    xcrun simctl status_bar "$DEVICE" override --time 9:41 --batteryState charged --batteryLevel 100 >/dev/null 2>&1 || true
+    shoot editor-agent-off -debugSampleHosts YES -debugSampleKeys YES -debugEditor nas -debugEditorScroll agent
+    shoot editor-agent -debugSampleHosts YES -debugSampleKeys YES -debugSeedAgent pi -debugEditor pi -debugEditorScroll agent
+    shoot editor-agent-keys -debugSampleHosts YES -debugSampleKeys YES -debugSeedAgent pi -debugEditor pi -debugEditorScroll agent -debugAgentKeyPicker YES
+    shoot editor-agent-mosh -debugSampleHosts YES -debugSampleKeys YES -debugEditor 'build box' -debugEditorScroll agent
+    SETTLE=6 shoot agent-card -debugSampleHosts YES -debugDemoHosts YES -debugOpenSessions pi -debugShowSession pi -debugAgentDemo ask
+    SETTLE=6 shoot agent-sessions-menu -debugSampleHosts YES -debugDemoHosts YES -debugOpenSessions 'pi,nas' -debugShowSession pi -debugAgentDemo YES -debugSessionMenu YES
+    xcrun simctl terminate "$DEVICE" "$BUNDLE" >/dev/null 2>&1 || true
+    xcrun simctl status_bar "$DEVICE" clear >/dev/null 2>&1 || true
+
 done
 xcrun simctl terminate "$DEVICE" "$BUNDLE" >/dev/null 2>&1 || true
 xcrun simctl status_bar "$DEVICE" clear >/dev/null 2>&1 || true
