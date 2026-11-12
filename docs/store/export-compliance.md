@@ -6,13 +6,9 @@ owner can answer them (and file any documentation) himself.
 
 ## What the build declares today
 
-`ITSAppUsesNonExemptEncryption = true` is already set (project.yml, with a comment that
-the owner files the export compliance documentation and does not distribute in France).
-With `true`, App Store Connect asks the encryption questions for the build and may ask
-for documentation before the build can be released. The alternative, `false`, declares
-that the app uses no encryption or only exempt encryption; it should only be set if the
-owner has concluded that Clack's encryption qualifies as exempt. **DECISION-NEEDED,
-owner's call**; the key is left as it is.
+The app no longer sets `ITSAppUsesNonExemptEncryption` (with `true` and no filed
+documentation App Store Connect refuses the upload), so App Store Connect asks these
+questions for each build.
 
 Possibly useful once answered: if Apple issues an export compliance code for the app,
 it can be added as `ITSEncryptionExportComplianceCode` so later builds skip the question.

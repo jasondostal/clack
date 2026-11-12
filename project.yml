@@ -76,9 +76,12 @@ targets:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeRight
           - UIInterfaceOrientationLandscapeLeft
-        # SSH and mosh are encryption beyond what the OS provides (non-exempt). The
-        # owner files the export compliance documentation; no distribution in France.
-        ITSAppUsesNonExemptEncryption: true
+        # No ITSAppUsesNonExemptEncryption here on purpose. `true` makes App Store
+        # Connect refuse the upload unless ITSEncryptionExportComplianceCode names
+        # compliance documentation already filed there; `false` would declare the
+        # encryption exempt. Without the key the owner answers the encryption questions
+        # for each build in App Store Connect (docs/store/export-compliance.md has the
+        # facts). No distribution in France.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.ducktyping.clack

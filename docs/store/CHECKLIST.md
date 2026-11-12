@@ -22,13 +22,12 @@ given. DONE-IN-ASC: already entered in App Store Connect.
 5. DONE-IN-REPO: RSA keys and keyboard-interactive sign-in are merged; the description,
    export-compliance.md, NOTICE and Acknowledgements reflect them (the app now bundles
    BoringSSL for RSA).
-6. DECISION-NEEDED: `ITSAppUsesNonExemptEncryption` is `true` in project.yml (with a
-   comment recording that the owner files the documentation). Options: keep `true`
-   (App Store Connect asks the encryption questions per build and may require
-   documentation before release), or set `false` only if the owner concludes the
-   encryption is exempt. Recommendation: keep `true` and answer from
-   docs/store/export-compliance.md; add `ITSEncryptionExportComplianceCode` later if Apple
-   issues one.
+6. DONE-IN-REPO: no `ITSAppUsesNonExemptEncryption` key. With `true`, App Store Connect
+   refused the upload ("Invalid Export Compliance Code") because no compliance
+   documentation is filed there; `false` would declare the encryption exempt, which is
+   the owner's call. Without the key the owner answers the encryption questions for
+   each build in App Store Connect, from docs/store/export-compliance.md. If Apple
+   issues a compliance code later, add both keys back.
 6a. DONE-IN-REPO: the app registers the `ssh` URL scheme (CFBundleURLTypes in project.yml): an `ssh://user@host:port` link opens Quick connect filled in and never connects by itself; no review note needed.
 7. DECISION-NEEDED: alternate icon AppIcon-Esc is compiled in (ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES)
    but nothing in the app lets the user pick it. Harmless for review. Recommendation:
@@ -36,11 +35,11 @@ given. DONE-IN-ASC: already entered in App Store Connect.
 
 ## Xcode
 
-8. TODO-OWNER: `xcodegen generate`, open Clack.xcodeproj, scheme Clack, destination Any iOS
-   Device, Product > Archive (Release). Automatic signing, team from project.yml; the App
-   ID needs iCloud (key-value storage) enabled, which automatic signing does on first
-   archive.
-9. TODO-OWNER: Organizer > Validate App, then Distribute App > App Store Connect > Upload.
+8. DONE-IN-ASC: build 1.0 (1) archived (Release, automatic signing) and uploaded from
+   the command line on 2026-11-11: `xcodebuild archive`, then `xcodebuild -exportArchive`
+   with method app-store-connect and destination upload.
+9. TODO-OWNER: once the build finishes processing, answer its encryption questions and
+   select it on the version page.
 
 ## App Store Connect: app record
 
