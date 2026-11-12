@@ -9,9 +9,9 @@ CHECKLIST.md is the order to do things in.
 | Name | name.txt | 30 | 26 |
 | Subtitle | subtitle.txt | 30 | 27 |
 | Promotional text | promotional-text.txt | 170 | 168 |
-| Description | description.txt | 4000 | 2765 |
+| Description | description.txt | 4000 | 3960 |
 | Keywords | keywords.txt | 100 | 100 |
-| What's New (1.0, see CHECKLIST) | whats-new.txt | 4000 | 177 |
+| What's New (1.0, see CHECKLIST) | whats-new.txt | 4000 | 259 |
 | Support / marketing / privacy URLs | urls.md | | TODO |
 | Category | category.md | | |
 | Age rating | age-rating.md | | |
@@ -21,9 +21,3 @@ CHECKLIST.md is the order to do things in.
 | Screenshots | screenshots.md, screenshots/ | | |
 
 Counts are Unicode characters, measured with Python's `len()` on the file contents.
-
-## RSA keys and keyboard-interactive (2FA) sign-in
-
-Landed. description.txt has the sentence in its KEYS paragraph. keywords.txt is at 100
-characters; add `2fa,rsa` only by dropping a lower-value word.
-

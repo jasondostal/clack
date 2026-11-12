@@ -17,8 +17,8 @@ given.
    debug launch flags, sample data, the Secure Enclave stand-in and CLACK_DEBUG_KEY are
    compiled out of Release (#if DEBUG; checked in the binary's strings).
 4. DONE-IN-REPO: the host key card's "Cancel" button no longer lays out as an empty
-   sliver beside "Trust and connect" (checked in the simulator; the card can go back
-   into the screenshot set).
+   sliver beside "Trust and connect" (checked in the simulator; the card is shot 8 of
+   the screenshot set).
 5. DONE-IN-REPO: RSA keys and keyboard-interactive sign-in are merged; the description,
    export-compliance.md, NOTICE and Acknowledgements reflect them (the app now bundles
    BoringSSL for RSA).
@@ -64,7 +64,7 @@ given.
 
 ## App Store Connect: version 1.0
 
-15. DONE-IN-REPO: screenshots, 6.9-inch iPhone, 8 shots: docs/store/screenshots/iphone-6.9/
+15. DONE-IN-REPO: screenshots, 6.9-inch iPhone, 10 shots (regenerated for the final feature set): docs/store/screenshots/iphone-6.9/
     (order and notes in screenshots.md). TODO-OWNER: upload; confirm the current required
     sizes on the page (no iPad set needed for an iPhone-only app).
 16. DONE-IN-REPO: promotional text (promotional-text.txt, 168/170), description

@@ -1,33 +1,41 @@
 Clack is an SSH and mosh client for iPhone, made to feel like a good keyboard: keycaps that press, a key row that has what a shell needs, and sessions that are still there when you come back.
 
 MOSH THAT KEEPS GOING
-Clack has its own mosh client, written for iOS. Switch from Wi-Fi to cellular, lock the phone, leave the app for an hour: a mosh session picks up where it was, and if iOS closed the app in the meantime, Clack reopens the session at launch. On a slow link, predictive echo shows your typing right away and corrects itself if the server disagrees. A bolt in the session bar tells you when it is working.
+Clack has its own mosh client, written for iOS. Switch from Wi-Fi to cellular, lock the phone, leave the app for an hour: a mosh session picks up where it was, and if iOS closed the app in the meantime, Clack reopens your sessions at launch. On a slow link, predictive echo shows your typing right away and corrects itself if the server disagrees.
+
+SEVERAL SESSIONS AT ONCE
+Leaving a session doesn't end it. Open up to eight, switch from the session menu, and see them all on the hosts screen with a live preview. A session that needs you is marked. iOS can't keep a plain SSH connection alive in the background for long; when it closes one, Clack says so and reconnects with one tap. Mosh sessions simply resume.
 
 SSH
-Connect over SSH with a password or a key. Clack checks each server's host key the first time you connect, shows its fingerprint to compare, and warns you clearly if it ever changes. Quick connect takes user@host:port for a one-off session and offers to save the host if it worked.
+Connect with a password or a key. Clack checks each server's host key the first time you connect, shows its fingerprint to compare, and warns you clearly if it ever changes. Reach a server through a jump host, or a chain of them. Servers that ask for a one-time code (keyboard-interactive, as used for two-factor) get a prompt for each answer. Quick connect takes user@host:port for a one-off session.
 
 KEYS
-Import an OpenSSH private key (passphrase-protected keys too), or make an Ed25519 key on the phone. Or make a Secure Enclave key: the private key is created inside the iPhone's Secure Enclave and can't be copied out, synced or backed up. Set it to ask for Face ID, Touch ID or the passcode on every sign-in if you like. Copy or share any key's public key to put on your servers. RSA keys work too, and servers that ask for a one-time code or other prompts (keyboard-interactive sign-in, as used for two-factor) get a prompt for each answer.
+Import an OpenSSH private key (Ed25519, ECDSA or RSA, passphrase-protected too), or make an Ed25519 key on the phone. Or make a Secure Enclave key: the private key is created inside the iPhone's Secure Enclave and can't be copied out, synced or backed up. Set it to ask for Face ID, Touch ID or the passcode on every sign-in if you like. Copy or share any key's public key to put on your servers.
+
+Agent forwarding lets a server you trust sign with a key on your phone, for a git pull or an onward ssh, without the key leaving it. It is off unless you turn it on for a host, asks before each use by default, and always shows when a key was used.
+
+IN THE TERMINAL
+Find text in the scrollback, with a match count and every match highlighted. Tap a link and Clack shows the whole address before opening it, including where a disguised link really goes. Programs on the server can copy to your clipboard (tmux, vim) only if you allow it. A bell from a session you aren't looking at can send a notification.
+
+A KEY ROW FOR THE SHELL
+Esc, Ctrl (tap for one key, double-tap to lock), Tab, arrows that repeat when held, and the symbols a shell needs, above the keyboard. Haptics per key and an optional key click. Pinch to change the text size.
 
 FILES
-Browse a host's files over SFTP: open, preview and share files, upload from the Files app, make folders, rename and delete. Open Files from a running session and it starts in the folder you are in.
+Browse a host's files over SFTP: open, preview and share files, upload from the Files app, make folders, rename and delete.
 
 SNIPPETS
 Save the commands you type often and send them from the session bar with one tap, or type them without Return to edit first.
 
-A KEY ROW FOR THE SHELL
-Esc, Ctrl (tap for one key, double-tap to lock), Tab, arrows that repeat when held, and the symbols a shell needs, above the keyboard. Haptics per key and an optional key click. Pinch the terminal to change the text size. Paste of several lines asks first; tapped links show the whole address before opening.
+HOSTS
+Paste your ~/.ssh/config and Clack turns it into hosts, with a preview first and one tap to undo. Group and search hosts, and give each a startup command. Port forwards run while a session is open and Clack is on screen.
 
 YOUR HOSTS ON ALL YOUR DEVICES
 Hosts, settings, known host keys and snippets sync through your own iCloud. Keys and passwords stay on the device unless you turn on Sync keys and passwords, which keeps them in your iCloud Keychain. Secure Enclave keys never sync.
 
 PRIVATE BY DESIGN
-No account, no analytics, no ads, no tracking. Clack has no server of its own: it talks only to the hosts you connect to, and to Apple's iCloud for your sync.
-
-LOOKS
-Two themes, Graphite and Slate, and JetBrains Mono as the terminal font.
+No account, no analytics, no ads, no tracking. Clack has no server of its own: it talks only to the hosts you connect to, and to Apple's iCloud for your sync. An optional app lock asks for Face ID when you come back and hides the terminal in the app switcher. Two themes, Graphite and Slate.
 
 TRY IT WITHOUT A SERVER
-The demo session and demo file tree run on the phone, so you can try the terminal, the key row and Files before adding a host.
+The demo session runs on the phone, so you can try the terminal, the key row and Files before adding a host.
 
-Mosh needs mosh-server installed on the host (most package managers have a "mosh" package) and UDP ports 60000-61000 reachable.
+Mosh needs mosh-server installed on the host and UDP ports 60000-61000 reachable. Mosh sessions hold the current screen, not scrollback history; use tmux on the server for that.

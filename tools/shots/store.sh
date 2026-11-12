@@ -20,6 +20,9 @@ SETTLE="${SETTLE:-5}"
 
 mkdir -p "$OUT"
 xcrun simctl uninstall "$DEVICE" "$BUNDLE" >/dev/null 2>&1 || true
+# Keys outlive an uninstall in the simulator's keychain: start from none, or keys from
+# earlier debug runs turn up in the Keys shot.
+xcrun simctl keychain "$DEVICE" reset >/dev/null 2>&1 || true
 xcrun simctl install "$DEVICE" "$APP"
 xcrun simctl spawn "$DEVICE" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
 xcrun simctl status_bar "$DEVICE" override --time 9:41 --batteryState charged --batteryLevel 100 \
@@ -35,24 +38,28 @@ shot() {
     echo "$OUT/$name.png"
 }
 
-# 1. Saved hosts as cards: SSH and mosh, a startup command, last connected.
-shot 01-hosts a -debugSampleHosts YES
-# 2. A session: ls -la in the demo, keyboard up with the keycap row.
-shot 02-terminal a -demo YES -debugType 'clear\nls -la\n'
-# 3. Predictive echo: typing shows (underlined) before the slow server answers; the bolt is filled.
-shot 03-predictive-echo a -demo YES -demoEchoDelay 30 -demoPredictFlagged YES -debugType 'echo predicted text'
-# 4. Files: the SFTP browser on the demo tree.
-shot 04-files a -debugFiles YES
-# 5. Snippets: the picker over a session.
-shot 05-snippets a -demo YES -debugType 'clear\nls\n' -debugSnippetPicker YES
-# 6. Keys: the keys panel (placeholder keys; two hosts use the first).
-shot 06-keys a -debugSampleHosts YES -debugSampleKeys YES -debugKeys YES
-# 7. The link drops (as mosh sees it): the session stays, the bar counts the silence.
-#    (The host key card, -demoHostKey new, is the better shot once its Cancel button
-#    lays out again: see docs/store/screenshots.md.)
-shot 07-link-stalled a -demo YES -demoStall YES -debugType 'ls\n'
-# 8. Themes: Settings in Slate, the second theme.
-shot 08-themes b -debugSampleHosts YES -debugSettings YES
+OPEN3=(-debugSampleHosts YES -debugDemoHosts YES -debugOpenSessions 'build box,nas,pi' -debugAttention nas)
+
+# 1. A session: ls -la in the demo, keyboard up with the keycap row.
+shot 01-terminal a -demo YES -debugType 'clear\nls -la\n'
+# 2. Predictive echo: typing shows (underlined) before the slow server answers; the bolt is filled.
+shot 02-predictive-echo a -demo YES -demoEchoDelay 30 -demoPredictFlagged YES -debugType 'echo predicted text'
+# 3. Several sessions: the hosts screen with the open-sessions strip, previews and OPEN pills.
+SETTLE=8 shot 03-sessions a "${OPEN3[@]}" -debugShowSession hosts
+# 4. The session menu: switch, Find, Files, New session, End session.
+SETTLE=7 shot 04-session-menu a "${OPEN3[@]}" -debugShowSession 'build box' -debugSessionMenu YES
+# 5. Find in the scrollback: match count, every match highlighted.
+SETTLE=10 shot 05-find a -demo YES -debugType 'scrollback 3000\n' -debugFind error -debugFindStep 25
+# 6. Files: the SFTP browser on the demo tree.
+shot 06-files a -debugFiles YES
+# 7. Snippets: the picker over a session.
+shot 07-snippets a -demo YES -debugType 'clear\nls\n' -debugSnippetPicker YES
+# 8. A new server's key to check before trusting it.
+shot 08-host-key a -demo YES -demoHostKey new
+# 9. Keys: the keys panel (placeholder keys; two hosts use the first).
+shot 09-keys a -debugSampleHosts YES -debugSampleKeys YES -debugKeys YES
+# 10. Themes: Settings in Slate, the second theme.
+shot 10-themes b -debugSampleHosts YES -debugSettings YES
 
 xcrun simctl terminate "$DEVICE" "$BUNDLE" >/dev/null 2>&1 || true
 xcrun simctl status_bar "$DEVICE" clear >/dev/null 2>&1 || true

@@ -1,1 +1,1 @@
-The first release: SSH and mosh with predictive echo and sessions that come back after sleep, Secure Enclave and Ed25519 keys, SFTP Files, snippets, iCloud sync, and two themes.
+The first release: SSH and mosh with predictive echo, several sessions at once that come back after sleep, Secure Enclave keys, jump hosts, agent forwarding, SFTP Files, find in scrollback, snippets, SSH config import, iCloud sync, an app lock and two themes.

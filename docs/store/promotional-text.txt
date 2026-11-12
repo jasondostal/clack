@@ -1,1 +1,1 @@
-Mosh sessions that come back after your iPhone sleeps, typing that shows before a slow server answers, and Secure Enclave keys that never leave the phone. Try the demo.
+Several sessions at once, mosh that comes back after your iPhone sleeps, typing that shows before a slow server answers, and Secure Enclave keys that stay on the phone.
