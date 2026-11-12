@@ -262,7 +262,7 @@ final class DemoTransport: PredictiveTransport, @unchecked Sendable {
         case "":
             return ""
         case "help":
-            return [
+            return ([
                 "demo session commands:",
                 "  ls      the demo home folder (ls -a, ls -l, ls -la)",
                 "  colors  the test screen again",
@@ -270,9 +270,10 @@ final class DemoTransport: PredictiveTransport, @unchecked Sendable {
                 "  bell    ring the terminal bell (bell 5: in 5 seconds)",
                 "  title   set the window title (title build done)",
                 "  clear   clear the screen",
+            ] + DemoFindCommands.help + [
                 "  exit    end the session",
                 "Typed keys echo; control keys show as ^X.",
-            ].joined(separator: "\r\n") + "\r\n"
+            ]).joined(separator: "\r\n") + "\r\n"
         case "ls", "ls -a", "ls -l", "ls -la", "ls -al", "ll":
             // "ls -la" -> "la"; ll is ls -la.
             let flags = command == "ll" ? "la" : String(command.dropFirst(2)).replacingOccurrences(of: " -", with: "")
@@ -297,7 +298,7 @@ final class DemoTransport: PredictiveTransport, @unchecked Sendable {
         case _ where command.hasPrefix("title "):
             return "\u{1b}]2;" + String(command.dropFirst(6).filter { (0x20..<0x7f).contains($0.asciiValue ?? 0) }) + "\u{1b}\\"
         default:
-            return "demo: \(command): not a real shell (try help)\r\n"
+            return DemoFindCommands.run(command, cols: size.cols) ?? "demo: \(command): not a real shell (try help)\r\n"
         }
     }
 

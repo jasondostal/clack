@@ -72,6 +72,7 @@ struct SettingsView: View {
             }
             AppLockSettingsSection(lock: .shared).id(AppLockSettingsSection.id)
             BellSettingsSection().id(BellSettingsSection.id)
+            RemoteCopySettingsSection().id(RemoteCopySettingsSection.id)
             SyncSettingsSection(confirmation: $confirmation).id(SyncSettingsSection.id)
             PanelSection("About") {
                 VStack(spacing: 0) {

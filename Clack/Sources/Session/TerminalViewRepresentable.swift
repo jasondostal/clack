@@ -14,6 +14,11 @@ final class TerminalHost {
     let session: TerminalSession
     let controls: TerminalControls
     let coordinator: TerminalViewRepresentable.Coordinator
+    /// Find in this session's scrollback (the bar's state and its matches).
+    let find: FindController
+    /// Programs on the server copying to the clipboard (OSC 52).
+    let remoteCopy: RemoteCopyController
+    private let snapshotSource = TerminalSnapshotSource()
     private var terminalView: SessionTerminalView?
     /// What the view's colours and key row were built with (a theme picked in Settings
     /// while the session was off screen is applied when it comes back).
@@ -30,6 +35,12 @@ final class TerminalHost {
         self.session = session
         self.controls = controls
         coordinator = TerminalViewRepresentable.Coordinator(session: session, controls: controls)
+        find = FindController(worker: FindWorker(source: snapshotSource))
+        remoteCopy = RemoteCopyController(title: { [weak session] in session?.title ?? "The server" })
+        controls.find = find
+        find.keyboard = controls
+        coordinator.find = find
+        coordinator.remoteCopy = remoteCopy
     }
 
     /// The view, built on first use. Re-applies the theme if it changed meanwhile.
@@ -58,6 +69,11 @@ final class TerminalHost {
         coordinator.view = view
         controls.view = view
         coordinator.predictions = PredictionPresenter(terminalView: view, session: session)
+        let highlights = FindHighlightPresenter(view: view)
+        coordinator.findHighlights = highlights
+        find.viewport = highlights
+        snapshotSource.view = view
+        coordinator.observeClipboard(of: view)
         session.attach(coordinator)
         coordinator.addGestures(to: view)
         #if DEBUG
@@ -128,7 +144,9 @@ final class TerminalHost {
     /// note whether the keyboard is up, so it comes back up with the session.
     func leavingScreen() {
         guard let terminalView, terminalView.window != nil else { return }
-        coordinator.leavingScreen(keyboardUp: terminalView.isFirstResponder || controls.keyboardLent)
+        // The find bar closes; the keyboard it borrowed counts as the terminal's.
+        let findHadKeyboard = find.close(restoreKeyboard: false)
+        coordinator.leavingScreen(keyboardUp: terminalView.isFirstResponder || controls.keyboardLent || findHadKeyboard)
         controls.keyboardLent = false
     }
 
@@ -169,6 +187,10 @@ final class TerminalHost {
     func close() {
         guard !isClosed else { return }
         isClosed = true
+        find.close(restoreKeyboard: false)
+        coordinator.findHighlights?.close()
+        coordinator.findHighlights = nil
+        coordinator.clipboardObservation = nil
         coordinator.predictions?.detach()
         coordinator.predictions = nil
         guard let view = terminalView else { return }
@@ -267,6 +289,11 @@ struct TerminalViewRepresentable: UIViewRepresentable {
         let controls: TerminalControls
         weak var view: SessionTerminalView?
         var predictions: PredictionPresenter?
+        weak var find: FindController?
+        var findHighlights: FindHighlightPresenter?
+        weak var remoteCopy: RemoteCopyController?
+        /// SwiftTerm's OSC observer, kept for OSC 52 (see RemoteCopy.swift).
+        var clipboardObservation: TerminalOscObservation?
 
         private var keyboardWanted: Bool?
         /// What the program set as the window title (OSC 0/2), for bell notifications.
@@ -301,6 +328,9 @@ struct TerminalViewRepresentable: UIViewRepresentable {
 
         // MARK: Gestures
 
+        /// Whether the terminal had the keyboard when the tap being recognised began.
+        private var focusedAtTouch = false
+
         func addGestures(to view: SessionTerminalView) {
             let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
             view.addGestureRecognizer(pinch)
@@ -308,6 +338,25 @@ struct TerminalViewRepresentable: UIViewRepresentable {
             tap.delegate = self
             tap.cancelsTouchesInView = false
             view.addGestureRecognizer(tap)
+            // Just before SwiftTerm's own (0.7 s), which takes the keyboard to show its
+            // Select / Copy menu: an open find bar closes first, so selecting works.
+            let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
+            press.minimumPressDuration = 0.6
+            press.cancelsTouchesInView = false
+            press.delegate = self
+            view.addGestureRecognizer(press)
+        }
+
+        /// A long press starts a selection: the find bar gives way (the selection is the
+        /// way to copy what was found).
+        @objc private func pressed(_ gesture: UILongPressGestureRecognizer) {
+            guard gesture.state == .began, let find, find.isOpen else { return }
+            find.close(restoreKeyboard: false)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            if gestureRecognizer is UITapGestureRecognizer { focusedAtTouch = view?.isFirstResponder ?? false }
+            return true
         }
 
         /// Pinch: whole points between the limits, a light tick per point, the size and
@@ -347,22 +396,42 @@ struct TerminalViewRepresentable: UIViewRepresentable {
             }
         }
 
-        /// A tap on a URL printed in the output (not an OSC 8 link: SwiftTerm reports
-        /// those itself, through `requestOpenLink`). Ignored while the program takes
-        /// mouse clicks, and decided a beat later so SwiftTerm's own link wins.
+        /// A tap on an address printed in the output (not an OSC 8 link: SwiftTerm reports
+        /// those itself, through `requestOpenLink`), along the whole line it is part of,
+        /// so one that wrapped is found whole. Ignored while the program takes mouse
+        /// clicks, and decided a beat later so SwiftTerm's own link wins. SwiftTerm's own
+        /// tap raised the keyboard if it was down: a tap that opens the link card puts it
+        /// back down (the card is what the tap was for).
         @objc private func tapped(_ gesture: UITapGestureRecognizer) {
             guard gesture.state == .ended, let view else { return }
-            guard let snapshot = view.terminalContentSnapshot(region: .viewport) else { return }
-            guard snapshot.inputState.mouseMode == .off || !view.allowMouseReporting else { return }
+            guard let head = view.terminalContentSnapshot(region: .rows(0..<0)) else { return }
+            guard head.inputState.mouseMode == .off || !view.allowMouseReporting else { return }
             let scale = view.window?.screen.scale ?? UIScreen.main.scale
             let metrics = TerminalCellMetrics.measure(font: view.font, lineSpacing: view.lineSpacing, scale: scale)
             let point = gesture.location(in: view)
-            let row = Int((point.y - view.contentOffset.y) / metrics.cellHeight)
+            // Content coordinates: buffer line i is at y = i * cellHeight.
+            let row = head.capturedRange.lowerBound + Int(point.y / metrics.cellHeight)
             let col = Int(point.x / metrics.cellWidth)
-            guard row >= 0, row < snapshot.rows.count else { return }
-            let cells = snapshot.rows[row].cells.map { $0.width == 0 ? "" : ($0.text.isEmpty ? " " : $0.text) }
-            guard let url = LinkDetector.url(inCells: cells, at: col) else { return }
-            DispatchQueue.main.async { [weak self] in self?.controls.requestOpen(url) }
+            guard let link = printedLink(row: row, column: col) else { return }
+            let wasFocused = focusedAtTouch
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.controls.requestOpen(link)
+                if !wasFocused, self.controls.pendingLink != nil, let view = self.view, view.isFirstResponder {
+                    _ = view.resignFirstResponder()
+                }
+            }
+        }
+
+        /// The address printed over a cell (a scroll-invariant row), read along the line
+        /// the row is part of (up to 12 rows either side).
+        func printedLink(row: Int, column: Int) -> TerminalLink? {
+            let reach = 12
+            guard let view,
+                  let around = view.terminalContentSnapshot(region: .rows((row - reach)..<(row + reach + 1))),
+                  let line = FindLine.containing(row: row, in: around.rows.map(FindRowText.init)),
+                  let target = LinkScanner.link(in: line, row: row, column: column) else { return nil }
+            return TerminalLink(target: target, fromProgram: false)
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
@@ -379,7 +448,20 @@ struct TerminalViewRepresentable: UIViewRepresentable {
                     self.setFontSize(view.font.pointSize, final: false, readoutStays: true)
                 }
                 if let text = LaunchOptions.paste { self.controls.paste(text) }
-                if let link = LaunchOptions.link, let url = LinkDetector.openableURL(link) { self.controls.requestOpen(url) }
+                if let link = LaunchOptions.link, let card = TerminalLink(target: link, fromProgram: LaunchOptions.linkFromProgram) {
+                    self.controls.requestOpen(card)
+                }
+            }
+            if let text = LaunchOptions.tapText {
+                // -debugTapText: as if the first cell showing that text were tapped.
+                DispatchQueue.main.asyncAfter(deadline: .now() + LaunchOptions.tapTextAfter) { [weak self] in
+                    guard let self, let view = self.view,
+                          let all = view.terminalContentSnapshot(region: .all) else { return }
+                    let lines = FindLine.lines(of: all.rows.map(FindRowText.init))
+                    guard let match = try? FindMatcher.search(lines, for: FindQuery(text: text, caseSensitive: true)).matches.last,
+                          let link = self.printedLink(row: match.start.row, column: match.start.col) else { return }
+                    self.controls.requestOpen(link)
+                }
             }
             if LaunchOptions.selectAll {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
@@ -427,6 +509,7 @@ struct TerminalViewRepresentable: UIViewRepresentable {
         }
 
         func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
+            find?.contentChanged()
             let bounds = source.bounds.size
             let scale = source.window?.screen.scale ?? UIScreen.main.scale
             session.terminalResized(TerminalSize(
@@ -446,22 +529,39 @@ struct TerminalViewRepresentable: UIViewRepresentable {
         }
         func scrolled(source: TerminalView, position: Double) {
             predictions?.invalidate()
+            findHighlights?.scrolled()
         }
 
         /// Called inside SwiftTerm's frame tick for every frame it draws.
         func rangeChanged(source: TerminalView, startY: Int, endY: Int) {
             predictions?.frameDrawn()
+            findHighlights?.frameDrawn()
+            find?.contentChanged()
         }
 
-        /// An OSC 8 hyperlink was tapped: ask before opening it.
+        /// An OSC 8 hyperlink was tapped: the card shows the target the program chose (not
+        /// the text it showed) before anything opens.
         func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
-            guard let url = LinkDetector.openableURL(request.link) else { return }
-            controls.requestOpen(url)
+            guard let link = TerminalLink(target: request.link, fromProgram: request.isExplicit) else { return }
+            controls.requestOpen(link)
         }
 
-        func clipboardCopy(source: TerminalView, content: Data) {
-            if let text = String(data: content, encoding: .utf8) {
-                UIPasteboard.general.string = text
+        /// OSC 52 writes arrive through `observeClipboard` instead (RemoteCopy.swift): the
+        /// raw sequence, so the size limit and the setting come first.
+        func clipboardCopy(source: TerminalView, content: Data) {}
+
+        /// OSC 52 reads: the server never reads this phone's clipboard.
+        func clipboardRead(source: TerminalView) -> Data? { nil }
+
+        /// Hears OSC 52 as the terminal parses it (on SwiftTerm's own queue), and hands
+        /// what it asks for to this session's remote copy on the main thread.
+        func observeClipboard(of view: SessionTerminalView) {
+            clipboardObservation = view.observeOscEvents { [weak self] event in
+                guard event.code == 52 else { return }
+                let request = OSC52.parse(event.payload)
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { self?.remoteCopy?.received(request) }
+                }
             }
         }
     }

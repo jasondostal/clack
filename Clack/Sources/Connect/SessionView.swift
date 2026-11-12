@@ -541,6 +541,12 @@ private struct SessionContent: View {
         }
     }
 
+    /// Find in the scrollback: the bar takes the keyboard the menu put away.
+    private func openFind() {
+        menu.close(keyboardBack: false)
+        controller.terminal.find.open()
+    }
+
     private func openFiles() {
         menu.close(keyboardBack: false)
         filesPanel = controller.filesPanel(workingDirectory: Self.debugWorkingDirectory)
@@ -586,7 +592,7 @@ private struct SessionContent: View {
             .overlay {
                 SessionMenuOverlay(menu: menu, manager: manager, current: controller,
                                    files: SessionFiles.isOffered(state: session.state) ? openFiles : nil,
-                                   forwards: openForwards, end: requestEnd)
+                                   forwards: openForwards, find: openFind, end: requestEnd)
             }
             .confirmationPanel($confirmation)
             #if DEBUG
@@ -662,7 +668,8 @@ final class SessionMenu: ObservableObject {
         guard !isOpen else { return }
         self.controls = controls
         let view = controls.view
-        keyboardWasUp = view?.isFirstResponder ?? false
+        // An open find bar closes first; the keyboard it borrowed counts as the terminal's.
+        keyboardWasUp = (view?.isFirstResponder ?? false) || controls.closeFindForPanel()
         controls.keyboardLent = keyboardWasUp
         if keyboardWasUp { _ = view?.resignFirstResponder() }
         isOpen = true

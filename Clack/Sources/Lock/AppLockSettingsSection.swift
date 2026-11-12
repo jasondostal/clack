@@ -91,6 +91,7 @@ extension SettingsView {
         switch UserDefaults.standard.string(forKey: "debugSettingsSection") {
         case "lock": return AppLockSettingsSection.id
         case "bell": return BellSettingsSection.id
+        case "remoteCopy": return RemoteCopySettingsSection.id
         default: return nil
         }
     }
