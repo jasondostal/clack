@@ -22,12 +22,12 @@ given. DONE-IN-ASC: already entered in App Store Connect.
 5. DONE-IN-REPO: RSA keys and keyboard-interactive sign-in are merged; the description,
    export-compliance.md, NOTICE and Acknowledgements reflect them (the app now bundles
    BoringSSL for RSA).
-6. DONE-IN-REPO: no `ITSAppUsesNonExemptEncryption` key. With `true`, App Store Connect
-   refused the upload ("Invalid Export Compliance Code") because no compliance
-   documentation is filed there; `false` would declare the encryption exempt, which is
-   the owner's call. Without the key the owner answers the encryption questions for
-   each build in App Store Connect, from docs/store/export-compliance.md. If Apple
-   issues a compliance code later, add both keys back.
+6. DONE-IN-ASC (owner): encryption questions answered for build 1: standard algorithms
+   in addition to the operating system's, not available in France. App Store Connect
+   recorded "uses non-exempt encryption: no" and asked for no documentation.
+   `ITSAppUsesNonExemptEncryption` is now `false` in project.yml to carry that answer on
+   later builds (build 1 itself was uploaded without the key). Setting it to `true`
+   makes the upload fail unless a compliance code is also given.
 6a. DONE-IN-REPO: the app registers the `ssh` URL scheme (CFBundleURLTypes in project.yml): an `ssh://user@host:port` link opens Quick connect filled in and never connects by itself; no review note needed.
 7. DECISION-NEEDED: alternate icon AppIcon-Esc is compiled in (ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES)
    but nothing in the app lets the user pick it. Harmless for review. Recommendation:
@@ -38,8 +38,8 @@ given. DONE-IN-ASC: already entered in App Store Connect.
 8. DONE-IN-ASC: build 1.0 (1) archived (Release, automatic signing) and uploaded from
    the command line on 2026-11-11: `xcodebuild archive`, then `xcodebuild -exportArchive`
    with method app-store-connect and destination upload.
-9. TODO-OWNER: once the build finishes processing, answer its encryption questions and
-   select it on the version page.
+9. DONE-IN-ASC: build 1 is processed, its encryption questions are answered, and it is
+   selected on version 1.0.
 
 ## App Store Connect: app record
 
@@ -70,8 +70,7 @@ Items marked DONE-IN-ASC were entered through the App Store Connect API on 2026-
     (live; source in the ducktyping repo, src/pages/clack). These URLs must never
     vanish from the site.
 18. Note: What's New is not shown for a first version; whats-new.txt is for 1.0.1.
-19. TODO-OWNER: after the build is uploaded, select it and answer the export
-    compliance questions from export-compliance.md.
+19. DONE-IN-ASC: build selected; export compliance answered (item 6).
 20. DONE-IN-ASC: App Review Information: contact details (the same as the owner's other
     apps), sign-in required: No, notes from review-notes.txt with no test server.
     Optional: add a throwaway test server to the notes; the demo covers the UI, but a

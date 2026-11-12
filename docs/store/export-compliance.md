@@ -6,9 +6,11 @@ owner can answer them (and file any documentation) himself.
 
 ## What the build declares today
 
-The app no longer sets `ITSAppUsesNonExemptEncryption` (with `true` and no filed
-documentation App Store Connect refuses the upload), so App Store Connect asks these
-questions for each build.
+Build 1 was uploaded without `ITSAppUsesNonExemptEncryption`; the owner answered the
+questions in App Store Connect on 2026-11-11 (standard algorithms in addition to the
+OS's; not available in France) and it recorded "uses non-exempt encryption: no" with no
+documentation requested. The key is now `false` in project.yml for later builds. (With
+`true` and no filed documentation App Store Connect refuses the upload.)
 
 Possibly useful once answered: if Apple issues an export compliance code for the app,
 it can be added as `ITSEncryptionExportComplianceCode` so later builds skip the question.

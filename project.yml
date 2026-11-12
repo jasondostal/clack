@@ -76,12 +76,12 @@ targets:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeRight
           - UIInterfaceOrientationLandscapeLeft
-        # No ITSAppUsesNonExemptEncryption here on purpose. `true` makes App Store
-        # Connect refuse the upload unless ITSEncryptionExportComplianceCode names
-        # compliance documentation already filed there; `false` would declare the
-        # encryption exempt. Without the key the owner answers the encryption questions
-        # for each build in App Store Connect (docs/store/export-compliance.md has the
-        # facts). No distribution in France.
+        # The owner answered App Store Connect's encryption questions for build 1
+        # (standard algorithms in addition to the OS's; not distributed in France), and
+        # it recorded the build as not using non-exempt encryption. This key carries
+        # that answer on later builds so the questions aren't asked again. Revisit it if
+        # the app ever ships in France or adds non-standard cryptography.
+        ITSAppUsesNonExemptEncryption: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.ducktyping.clack
