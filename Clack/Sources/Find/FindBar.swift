@@ -34,7 +34,10 @@ private struct FindBar: View {
                         close
                         field
                     }
+                    // The count gets a row of its own with the keys: the query keeps the field.
                     HStack(spacing: Space.s) {
+                        count
+                            .padding(.leading, Space.s)
                         Spacer(minLength: 0)
                         options
                         steps
@@ -56,7 +59,7 @@ private struct FindBar: View {
         .background(p.plate.color.ignoresSafeArea(edges: [.horizontal, .bottom]))
         .overlay(alignment: .top) { Rectangle().fill(p.stroke.color.opacity(0.7)).frame(height: 1) }
         .overlay(alignment: .top) { emptyNote }
-        .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         .onAppear { focused = find.fieldFocused }
         .onChange(of: find.fieldFocused) { _, wanted in if focused != wanted { focused = wanted } }
         .onChange(of: focused) { _, now in if find.fieldFocused != now { find.fieldFocused = now } }
@@ -83,7 +86,6 @@ private struct FindBar: View {
                 .tint(p.accent.color)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-                .keyboardType(.asciiCapable)
                 .submitLabel(.search)
                 .focused($focused)
                 .onSubmit {
@@ -93,15 +95,7 @@ private struct FindBar: View {
                 }
                 .accessibilityLabel("Find in scrollback")
                 .accessibilityValue(find.query.text.isEmpty ? "" : find.query.text + ", " + find.spokenCount)
-            if let count = find.countText {
-                Text(count)
-                    .font(Typeface.mono(12, .medium, relativeTo: .caption))
-                    .monospacedDigit()
-                    .foregroundStyle(countColor)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .accessibilityHidden(true)
-            }
+            if !typeSize.isAccessibilitySize { count }
         }
         .padding(.horizontal, Space.s)
         .frame(minHeight: 36)
@@ -110,6 +104,19 @@ private struct FindBar: View {
             .strokeBorder(focused ? p.accent.color : p.stroke.color, lineWidth: focused ? 1.5 : 1))
         .contentShape(Rectangle())
         .onTapGesture { focused = true }
+    }
+
+    /// "3 of 17" (VoiceOver hears it with the field's value).
+    @ViewBuilder private var count: some View {
+        if let text = find.countText {
+            Text(text)
+                .font(Typeface.mono(12, .medium, relativeTo: .caption))
+                .monospacedDigit()
+                .foregroundStyle(countColor)
+                .lineLimit(1)
+                .fixedSize()
+                .accessibilityHidden(true)
+        }
     }
 
     private var countColor: Color {
@@ -153,8 +160,10 @@ private struct FindBar: View {
                 .background(Capsule().fill(p.surface.color))
                 .overlay(Capsule().strokeBorder(p.stroke.color, lineWidth: 1))
                 .padding(.horizontal, Space.l)
+                .padding(.bottom, Space.s)
                 .fixedSize(horizontal: false, vertical: true)
-                .alignmentGuide(.top) { $0[.bottom] + Space.s }
+                // Above the bar, over the terminal's last rows: no room taken, no resize.
+                .frame(height: 0, alignment: .bottom)
                 .allowsHitTesting(false)
                 .transition(.opacity)
         }
@@ -174,9 +183,9 @@ private struct FindKey: View {
         Button(action: action) {
             Group {
                 if let symbol {
-                    Image(systemName: symbol).font(.system(size: 14, weight: .bold))
+                    Image(systemName: symbol).font(.system(.subheadline, weight: .bold))
                 } else if let label {
-                    Text(label).font(Typeface.mono(14, .bold, relativeTo: .body))
+                    Text(label).font(Typeface.mono(14, .bold, relativeTo: .body)).lineLimit(1).fixedSize()
                 }
             }
             .frame(minWidth: 18)
