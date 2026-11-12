@@ -52,27 +52,24 @@ Items marked DONE-IN-ASC were entered through the App Store Connect API on 2026-
     secondary Utilities; age rating answers (all None/No); copyright `2026 Jason Dostal`;
     content rights: contains third-party content with the rights to use it (the bundled
     JetBrains Mono font, under the OFL).
-12. TODO-OWNER: App Privacy. The privacy policy URL needs a hosted page first (urls.md
-    has the text; the owner's other apps use `https://ducktyping.dev/<app>/privacy/`,
-    and `https://ducktyping.dev/clack/privacy/` does not exist yet). Then data
-    collection: **Data Not Collected** (app-privacy.md). The privacy answers have no
-    API; they are entered in App Store Connect by hand.
+12. DONE-IN-ASC: privacy policy URL `https://ducktyping.dev/clack/privacy/` (the page is
+    live; keep it true to the code). App Privacy answers entered by the owner
+    (**Data Not Collected**, app-privacy.md).
 13. DONE-IN-ASC (owner): price is free everywhere. There is no in-app purchase.
 14. DONE-IN-ASC (owner): France is not available; the other 174 territories are.
     TODO-OWNER: the 27 EU territories show "trader status not provided" (the EU Digital
     Services Act declaration, in Business on the account). Until it is given, the app
-    is not distributed in the EU. DECISION-NEEDED on the availability page: "iPhone
-    and iPad Apps on Apple Silicon Macs" and visionOS. Recommendation: untick both for
-    1.0 (untested there; the keycap row assumes a touch keyboard).
+    is not distributed in the EU. DONE-IN-ASC (owner): not available as an iPhone app
+    on Apple Silicon Macs or on Vision Pro for 1.0.
 
 ## App Store Connect: version 1.0
 
 15. DONE-IN-ASC: ten 6.9-inch iPhone screenshots uploaded in order (screenshots.md),
     all processed. No iPad set is needed for an iPhone-only app.
 16. DONE-IN-ASC: promotional text, description and keywords, from the files here.
-17. TODO-OWNER: support URL and marketing URL: both need a page first
-    (`https://ducktyping.dev/clack/` by the pattern of the other apps; it does not
-    exist yet).
+17. DONE-IN-ASC: support URL and marketing URL, both `https://ducktyping.dev/clack/`
+    (live; source in the ducktyping repo, src/pages/clack). These URLs must never
+    vanish from the site.
 18. Note: What's New is not shown for a first version; whats-new.txt is for 1.0.1.
 19. TODO-OWNER: after the build is uploaded, select it and answer the export
     compliance questions from export-compliance.md.

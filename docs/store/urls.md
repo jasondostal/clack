@@ -1,6 +1,10 @@
 # URLs and contact
 
-All TODO: the owner provides these. App Store Connect requires a Support URL and a
+Support and marketing URL: https://ducktyping.dev/clack/. Privacy policy URL:
+https://ducktyping.dev/clack/privacy/. Both are live and entered in App Store Connect; the
+notes below are the original draft.
+
+Originally all TODO: the owner provides these. App Store Connect requires a Support URL and a
 Privacy Policy URL; the Marketing URL is optional.
 
 - Support URL (required): TODO-OWNER, e.g. a page on the developer's own site with a
