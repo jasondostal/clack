@@ -301,6 +301,27 @@ for P in $PALETTES; do
 done
 xcrun simctl terminate "$DEVICE" "$BUNDLE" >/dev/null 2>&1 || true
 xcrun simctl status_bar "$DEVICE" clear >/dev/null 2>&1 || true
+
+# --- Find, links, remote copy (see Clack/Sources/Find/FindLaunchOptions.swift) ---
+# The demo's scrollback/links/osc52 commands (no network). Find from the session menu:
+# matches highlighted mid-scrollback, keyboard down with a regex, landscape, largest
+# text. The link card: a wrapped address, an OSC 8 link (its real target), copy only
+# (ssh). Remote copy: the Ask toast, Always, over the limit. The menu's Find, Settings.
+xcrun simctl status_bar "$DEVICE" override --time 9:41 --batteryState charged --batteryLevel 100 >/dev/null 2>&1 || true
+SETTLE=9 shoot find-scrollback -demo YES -debugType 'scrollback 3000\n' -debugFind error -debugFindStep 25
+SETTLE=14 shoot find-keyboard-down -demo YES -debugType 'scrollback 3000\n' -debugFind 'retry_1[0-2]' -debugFindRegex YES -debugFindStep 40 -debugFindKeyboardDown YES
+SETTLE=9 shoot find-landscape -demo YES -debugOrientation landscape -debugType 'scrollback 3000\n' -debugFind warning -debugFindStep 30
+SETTLE=9 shoot find-xl -demo YES -debugType 'scrollback 3000\n' -debugFind 'module-1' -debugFindStep 5 "${XL[@]}"
+SETTLE=7 shoot link-wrapped -demo YES -debugType 'links\n' -debugTapText 'wraps/across' -debugTapTextAfter 4
+SETTLE=7 shoot link-osc8 -demo YES -debugType 'links\n' -debugLink 'https://login.example.net/account/verify' -debugLinkFromProgram YES
+SETTLE=7 shoot link-copy-only -demo YES -debugType 'links\n' -debugTapText 'deploy@build' -debugTapTextAfter 4
+SETTLE=6 shoot remote-copy-ask -demo YES -remoteCopy ask -debugType 'osc52\n'
+SETTLE=4.6 shoot remote-copy-always -demo YES -remoteCopy always -debugType 'osc52\n'
+SETTLE=6 shoot remote-copy-too-large -demo YES -remoteCopy ask -debugType 'osc52 big\n'
+SETTLE=6 shoot sessions-menu-find -demo YES -debugSessionMenu YES
+shoot settings-remote-copy -debugSettings YES -debugSettingsSection remoteCopy
+xcrun simctl terminate "$DEVICE" "$BUNDLE" >/dev/null 2>&1 || true
+xcrun simctl status_bar "$DEVICE" clear >/dev/null 2>&1 || true
 done
 xcrun simctl terminate "$DEVICE" "$BUNDLE" >/dev/null 2>&1 || true
 xcrun simctl status_bar "$DEVICE" clear >/dev/null 2>&1 || true
