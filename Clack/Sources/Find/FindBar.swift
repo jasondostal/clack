@@ -147,10 +147,13 @@ private struct FindBar: View {
         }
     }
 
-    /// Over mosh, before anything is typed: what the scrollback can hold.
+    /// Over mosh: what the scrollback can hold.
     @ViewBuilder private var emptyNote: some View {
-        if isMosh, find.query.text.isEmpty {
-            Text("Mosh sends screens, not history: this finds only what reached this screen.")
+        if FindNotes.showsMoshNote(isMosh: isMosh, queryIsEmpty: find.query.text.isEmpty,
+                              hasMatches: !find.matches.isEmpty, isSearching: find.status == .searching) {
+            Text(find.query.text.isEmpty
+                 ? "Mosh sends screens, not history: this finds only what reached this screen."
+                 : "Not on this screen. Mosh sends screens, not history, so lines that scrolled past never arrived.")
                 .font(.caption)
                 .foregroundStyle(p.textSecondary.color)
                 .lineLimit(2)
@@ -232,5 +235,13 @@ private struct FindKeyStyle: ButtonStyle {
             .opacity(isEnabled ? 1 : 0.4)
             .contentShape(Rectangle())
             .animation(pressed ? nil : .easeOut(duration: Motion.release), value: pressed)
+    }
+}
+
+enum FindNotes {
+    /// Whether the mosh note shows: before anything is typed, and when a finished search
+    /// found nothing (the moment the missing history is the likely reason).
+    static func showsMoshNote(isMosh: Bool, queryIsEmpty: Bool, hasMatches: Bool, isSearching: Bool) -> Bool {
+        isMosh && (queryIsEmpty || (!hasMatches && !isSearching))
     }
 }

@@ -645,3 +645,15 @@ final class FindControllerTests: XCTestCase {
         XCTAssertEqual(FindHighlightPresenter.firstIndex(in: matches, endingAtOrAfter: 10), 3)
     }
 }
+
+final class FindNotesTests: XCTestCase {
+    func testMoshNoteShowsBeforeTypingAndWhenAFinishedSearchFindsNothing() {
+        XCTAssertTrue(FindNotes.showsMoshNote(isMosh: true, queryIsEmpty: true, hasMatches: false, isSearching: false))
+        XCTAssertTrue(FindNotes.showsMoshNote(isMosh: true, queryIsEmpty: false, hasMatches: false, isSearching: false))
+        XCTAssertFalse(FindNotes.showsMoshNote(isMosh: true, queryIsEmpty: false, hasMatches: false, isSearching: true),
+                       "not while the search is still running")
+        XCTAssertFalse(FindNotes.showsMoshNote(isMosh: true, queryIsEmpty: false, hasMatches: true, isSearching: false))
+        XCTAssertFalse(FindNotes.showsMoshNote(isMosh: false, queryIsEmpty: false, hasMatches: false, isSearching: false),
+                       "an SSH session has its history: nothing to explain")
+    }
+}
