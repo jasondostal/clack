@@ -145,6 +145,8 @@ struct SSHConfigImportView: View {
         focus = nil
         plan = SSHConfigImporter.plan(text, existing: hosts.hosts, keys: keys)
         choices = SSHImportChoices()
+        // One key in Clack: it is almost certainly the one these servers know.
+        if keys.count == 1, plan.entries.contains(where: { $0.keyID == nil }) { choices.defaultKeyID = keys[0].id }
         withAnimation(Motion.animation(reduceMotion: reduceMotion)) { step = .preview }
     }
 
@@ -194,11 +196,13 @@ struct SSHConfigImportView: View {
             summary(changes)
             if !plan.notes.isEmpty { notesCard }
             if !missingUsers.isEmpty { defaultUserSection }
+            if plan.entries.contains(where: { $0.keyID == nil }) { defaultKeySection }
             if !plan.entries.isEmpty {
                 PanelSection("Hosts") {
                     LazyVStack(spacing: Space.s) {
                         ForEach(plan.entries) { entry in
-                            SSHImportEntryCard(entry: entry, plan: plan, choices: $choices, neededBy: needed[entry.id] ?? [])
+                            SSHImportEntryCard(entry: entry, plan: plan, choices: $choices, neededBy: needed[entry.id] ?? [],
+                                               defaultKeyName: keys.first { $0.id == choices.defaultKeyID }?.name)
                         }
                     }
                     if plan.omitted > 0 {
@@ -299,6 +303,52 @@ struct SSHConfigImportView: View {
                        mono: true, field: Field.defaultUser, focus: $focus,
                        problem: "\(list) \(names.count == 1 ? "has" : "have") no User in the config. Enter who to sign in as, or switch \(names.count == 1 ? "it" : "them") off.",
                        submit: .done) { focus = nil }
+        }
+    }
+
+    /// Which key the hosts without one sign in with. A config rarely names a key Clack
+    /// has, and servers that only take keys refuse a password host outright.
+    private var defaultKeySection: some View {
+        let chosen = keys.first { $0.id == choices.defaultKeyID }
+        return PanelSection("Sign in") {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text("Key for hosts that don't name one")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(p.textSecondary.color)
+                Menu {
+                    Button { choices.defaultKeyID = nil } label: {
+                        if chosen == nil { Label("Password, asked when connecting", systemImage: "checkmark") } else { Text("Password, asked when connecting") }
+                    }
+                    if !keys.isEmpty { Divider() }
+                    ForEach(keys) { key in
+                        Button { choices.defaultKeyID = key.id } label: {
+                            if key.id == chosen?.id { Label(key.menuTitle, systemImage: "checkmark") } else { Text(key.menuTitle) }
+                        }
+                    }
+                    if keys.isEmpty { Text("No keys yet (make one in Keys)") }
+                } label: {
+                    HStack {
+                        Image(systemName: chosen == nil ? "ellipsis.rectangle" : "key.horizontal")
+                            .foregroundStyle(chosen == nil ? p.textSecondary.color : p.accent.color)
+                        Text(chosen?.name ?? "Password")
+                            .font(Typeface.mono(15, relativeTo: .body))
+                            .foregroundStyle(p.text.color)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(p.textSecondary.color)
+                    }
+                    .modifier(FieldWell(focused: false, problem: false))
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Key for hosts that don't name one")
+                .accessibilityValue(chosen?.name ?? "Password")
+            }
+            SectionNote(chosen == nil
+                        ? "Servers that only accept keys will refuse these hosts until you choose a key here or in each host's editor."
+                        : "New hosts without their own key sign in with \(chosen!.name). Change any host later in its editor.",
+                        symbol: chosen == nil ? "exclamationmark.circle" : "info.circle")
         }
     }
 
@@ -452,6 +502,8 @@ private struct SSHImportEntryCard: View {
     @Binding var choices: SSHImportChoices
     /// Included hosts that go through this one (it can't be switched off while they do).
     let neededBy: [UUID]
+    /// The key chosen for hosts whose config names none Clack has; nil = password.
+    var defaultKeyName: String? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.palette) private var p
 
@@ -586,10 +638,14 @@ private struct SSHImportEntryCard: View {
     private var credentialLine: some View {
         switch entry.credential {
         case .password:
+            if let defaultKeyName, duplicateChoice != .update { return detail("key.horizontal", "Key: " + defaultKeyName) }
             return detail("ellipsis.rectangle", "Password, asked when connecting")
         case .key(let name):
             return detail("key.horizontal", "Key: " + name)
         case .keyNotFound(let file):
+            if let defaultKeyName, duplicateChoice != .update {
+                return detail("key.horizontal", "Key: \(defaultKeyName) (\(file) isn't in Clack)")
+            }
             return detail("key.horizontal", "Choose a key in the editor: \(file) isn't in Clack", warning: true)
         }
     }

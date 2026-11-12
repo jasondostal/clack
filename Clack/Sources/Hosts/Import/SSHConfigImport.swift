@@ -82,6 +82,9 @@ struct SSHImportChoices: Equatable {
     var group: String?
     /// User for hosts whose config names none.
     var defaultUser = ""
+    /// Key for created hosts whose config names none Clack has (no IdentityFile, or one
+    /// that isn't in Clack); nil = they sign in with a password, asked when connecting.
+    var defaultKeyID: UUID?
 }
 
 /// What importing would do to the saved hosts.
@@ -198,7 +201,7 @@ struct SSHImportPlan {
             }
             refs[entry.id] = entry.id
             var host = HostProfile(id: entry.id, name: entry.name, hostname: entry.hostname, port: entry.port,
-                                   username: user, auth: entry.keyID.map { .key(id: $0) } ?? .password,
+                                   username: user, auth: (entry.keyID ?? choices.defaultKeyID).map { .key(id: $0) } ?? .password,
                                    startupCommand: entry.startupCommand, carrier: choices.useMosh ? .mosh : .ssh,
                                    jumpHostID: jump, forwards: entry.forwards, group: choices.group)
             if let agent = entry.forwardAgent { _ = SSHConfigImporter.applyForwardAgent(agent, to: &host) }

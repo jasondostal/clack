@@ -79,7 +79,7 @@ final class UserAuthDelegate: NIOSSHClientInteractiveUserAuthenticationDelegate,
             } else if methods.contains(.keyboardInteractive) {
                 offerKeyboardInteractive(promise)
             } else {
-                fail(promise, "The server does not accept password authentication (it accepts: \(accepted)).")
+                fail(promise, Self.passwordRefused(methods))
             }
         case .publicKey:
             if methods.contains(.publicKey) {
@@ -112,7 +112,7 @@ final class UserAuthDelegate: NIOSSHClientInteractiveUserAuthenticationDelegate,
         switch primary {
         case .password(let password):
             guard methods.contains(.password) else {
-                return fail(promise, "The server does not accept password authentication (it accepts: \(Self.describe(methods))).")
+                return fail(promise, Self.passwordRefused(methods))
             }
             offer(.password, .password(.init(password: password)), promise)
         case .key(let key):
@@ -227,6 +227,13 @@ final class UserAuthDelegate: NIOSSHClientInteractiveUserAuthenticationDelegate,
                 }
             }
         }
+    }
+
+    /// A password host met a server that takes no passwords. When it takes keys, say
+    /// what to do about it: this is what an imported or quick host runs into first.
+    static func passwordRefused(_ methods: NIOSSHAvailableUserAuthenticationMethods) -> String {
+        let base = "The server does not accept password authentication (it accepts: \(describe(methods)))."
+        return methods.contains(.publicKey) ? base + " Choose a key for this host: edit it and set Sign in with to Key." : base
     }
 
     static func describe(_ methods: NIOSSHAvailableUserAuthenticationMethods) -> String {

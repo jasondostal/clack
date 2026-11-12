@@ -518,6 +518,30 @@ final class SSHImportPlanTests: XCTestCase {
         XCTAssertEqual(updated.forwards.map(\.localPort), [5432])
     }
 
+    func testTheChosenKeyGoesOnCreatedHostsThatNameNone() throws {
+        let key = UUID()
+        let p = plan(sample)
+        XCTAssertTrue(p.changes(SSHImportChoices()).created.allSatisfy { $0.auth == .password },
+                      "no choice: password, as before")
+        var choices = SSHImportChoices()
+        choices.defaultKeyID = key
+        let created = p.changes(choices).created
+        XCTAssertFalse(created.isEmpty)
+        for host in created {
+            let named = try XCTUnwrap(entry(p, host.name)).keyID
+            XCTAssertEqual(host.auth, .key(id: named ?? key), "\(host.name): its own key if the config named one, else the chosen key")
+        }
+    }
+
+    func testTheChosenKeyDoesNotChangeAnUpdatedHost() throws {
+        let saved = HostProfile(name: "db", hostname: "192.0.2.40", username: "postgres", auth: .password)
+        let p = plan(sample, existing: [saved])
+        var choices = SSHImportChoices()
+        choices.defaultKeyID = UUID()
+        choices.duplicates[try XCTUnwrap(entry(p, "db")).id] = .update
+        XCTAssertEqual(p.changes(choices).updated.first?.auth, .password, "an existing host keeps how it signs in")
+    }
+
     func testAddAnywayCreatesASecondHost() throws {
         let saved = HostProfile(name: "db", hostname: "192.0.2.40", username: "postgres", auth: .password)
         let p = plan(sample, existing: [saved])
