@@ -487,6 +487,36 @@ final class SSHImportPlanTests: XCTestCase {
         XCTAssertEqual(p.entries.first?.otherAliases, ["www"])
     }
 
+    func testNamesForOneBoxThatConnectDifferentlyAreSeparateHosts() throws {
+        let p = plan("""
+        Host box
+            HostName 192.0.2.33
+            User ops
+        Host box-web
+            HostName 192.0.2.33
+            User ops
+            LocalForward 8080 127.0.0.1:8080
+        Host box-printer
+            HostName 192.0.2.33
+            User ops
+            LocalForward 8077 192.0.2.77:80
+        Host box-tmux
+            HostName 192.0.2.33
+            User ops
+            RemoteCommand tmux new -A -s main
+        Host box-again
+            HostName 192.0.2.33
+            User ops
+        """)
+        XCTAssertEqual(p.entries.map(\.name), ["box", "box-web", "box-printer", "box-tmux"])
+        XCTAssertEqual(try XCTUnwrap(entry(p, "box")).otherAliases, ["box-again"], "same box, same way in: still one host")
+        let created = p.changes(SSHImportChoices()).created
+        XCTAssertEqual(created.first { $0.name == "box-web" }?.forwards.map(\.localPort), [8080])
+        XCTAssertEqual(created.first { $0.name == "box-printer" }?.forwards.map(\.localPort), [8077])
+        XCTAssertEqual(created.first { $0.name == "box-tmux" }?.startupCommand, "tmux new -A -s main")
+        XCTAssertEqual(created.first { $0.name == "box" }?.forwards, [])
+    }
+
     func testDuplicatesAreSkippedByDefaultAndStillServeAsJumpHosts() throws {
         let saved = HostProfile(name: "my bastion", hostname: "BASTION.example.net", username: "ops", auth: .password)
         let p = plan(sample, existing: [saved])

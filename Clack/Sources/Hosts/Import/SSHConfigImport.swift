@@ -351,7 +351,15 @@ enum SSHConfigImporter {
             let user = userOverride ?? resolved.user
             let port = portOverride ?? resolved.port ?? 22
             let upstreamID = upstreamIndex.map { entries[$0].id }
-            let key = [hostname.lowercased(), String(port), user ?? "", upstreamID?.uuidString ?? "-"].joined(separator: "\u{1}")
+            // Two names for one box are one host only when they also connect the same way:
+            // `Host db` and `Host db-tunnel` with a LocalForward are two hosts in Clack.
+            var unused: [String] = []
+            let rules = forwards(resolved, notes: &unused)
+                .map { "\($0.kind.rawValue):\($0.localPort):\($0.destinationHost.lowercased()):\($0.destinationPort)" }
+                .joined(separator: ",")
+            let command: String = { if case .some(.some(let text)) = resolved.remoteCommand { return text } else { return "" } }()
+            let key = [hostname.lowercased(), String(port), user ?? "", upstreamID?.uuidString ?? "-", rules, command]
+                .joined(separator: "\u{1}")
             if let index = byKey[key] {
                 if plain, case .config = upstream, chainNamed.contains(index) {
                     chainNamed.remove(index)
