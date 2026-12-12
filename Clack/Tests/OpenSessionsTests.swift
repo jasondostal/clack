@@ -73,6 +73,21 @@ final class SessionManagerTests: XCTestCase {
         manager = makeManager(coordinator: coordinator)
     }
 
+    func testQuickConnectOnlyReusesTheRequestedLogin() {
+        let original = SessionTarget.quick(box).hostKey
+        var alternate = box
+        alternate.hostname = box.hostname.uppercased()
+        XCTAssertEqual(original, SessionTarget.quick(alternate).hostKey)
+        alternate.username = box.username.uppercased()
+        XCTAssertNotEqual(original, SessionTarget.quick(alternate).hostKey)
+        alternate = box
+        alternate.carrier = .mosh
+        XCTAssertNotEqual(original, SessionTarget.quick(alternate).hostKey)
+        alternate = box
+        alternate.auth = .key(id: UUID())
+        XCTAssertNotEqual(original, SessionTarget.quick(alternate).hostKey)
+    }
+
     private func makeManager(coordinator: ResumeCoordinator) -> SessionManager {
         let carriers = carriers!, credentials = credentials!, knownHosts = knownHosts!
         return SessionManager(resume: coordinator) { target, title in

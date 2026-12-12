@@ -1,1 +1,7 @@
-The first release: SSH and mosh with predictive echo, several sessions at once that come back after sleep, Secure Enclave keys, jump hosts, agent forwarding, SFTP Files, find in scrollback, snippets, SSH config import, iCloud sync, an app lock and two themes.
+Return to Hosts or open Files straight from the terminal. Your session stays open.
+
+• Add a host with the address and sign-in options together. Group, startup command, jump host and forwarding are under More options.
+• Import a key right in Quick connect. Pasted SSH commands now fill in the same fields when you save a host.
+• Forget a saved password to enter it each time.
+• Search the current folder in Files. When replacing a file, Clack finishes the upload before it replaces the original.
+• Quick connect now respects the protocol, key and exact username you chose when switching between sessions.

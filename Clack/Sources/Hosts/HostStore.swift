@@ -60,39 +60,56 @@ final class HostStore: ObservableObject {
             ?? hosts.first { $0.hostname.lowercased() == needle }
     }
 
+    /// A failed write must not leave an unsaved edit or deletion in the list.
+    private func transaction(_ change: () throws -> Void) throws {
+        let before = (hosts, meta, tombstones)
+        do {
+            try change()
+        } catch {
+            (hosts, meta, tombstones) = before
+            throw error
+        }
+    }
+
     /// Inserts or replaces (by id), then saves.
     func save(_ host: HostProfile) throws {
-        if let index = hosts.firstIndex(where: { $0.id == host.id }) {
-            hosts[index] = host
-        } else {
-            hosts.append(host)
+        try transaction {
+            if let index = hosts.firstIndex(where: { $0.id == host.id }) {
+                hosts[index] = host
+            } else {
+                hosts.append(host)
+            }
+            try commit(edited: [host.id])
         }
-        try commit(edited: [host.id])
     }
 
     /// Adds a new host right after `id` (at the end if there is no such host), then saves.
     func insert(_ host: HostProfile, after id: UUID) throws {
-        if let index = hosts.firstIndex(where: { $0.id == id }) {
-            hosts.insert(host, at: index + 1)
-        } else {
-            hosts.append(host)
+        try transaction {
+            if let index = hosts.firstIndex(where: { $0.id == id }) {
+                hosts.insert(host, at: index + 1)
+            } else {
+                hosts.append(host)
+            }
+            try commit(edited: [host.id])
         }
-        try commit(edited: [host.id])
     }
 
     /// Deletes a host. Hosts that connected through it as their jump host connect
     /// directly from now on (their reference is cleared, an edit that syncs).
     func delete(id: UUID) throws {
-        guard hosts.contains(where: { $0.id == id }) else { return }
-        hosts.removeAll { $0.id == id }
-        var cleared: Set<UUID> = []
-        for index in hosts.indices where hosts[index].jumpHostID == id {
-            hosts[index].jumpHostID = nil
-            cleared.insert(hosts[index].id)
+        try transaction {
+            guard hosts.contains(where: { $0.id == id }) else { return }
+            hosts.removeAll { $0.id == id }
+            var cleared: Set<UUID> = []
+            for index in hosts.indices where hosts[index].jumpHostID == id {
+                hosts[index].jumpHostID = nil
+                cleared.insert(hosts[index].id)
+            }
+            meta[id] = nil
+            tombstones[id] = clock.tick()
+            try commit(edited: cleared, also: [id])
         }
-        meta[id] = nil
-        tombstones[id] = clock.tick()
-        try commit(edited: cleared, also: [id])
     }
 
     /// The hosts that connect through `id` as their jump host.
@@ -101,10 +118,12 @@ final class HostStore: ObservableObject {
     }
 
     func move(fromOffsets source: IndexSet, toOffset destination: Int) throws {
-        // The moved hosts are re-placed between their new neighbours; the rest keep their ranks.
-        for index in source where hosts.indices.contains(index) { meta[hosts[index].id]?.rank = .nan }
-        hosts.move(fromOffsets: source, toOffset: destination)
-        try commit(edited: [])
+        try transaction {
+            // The moved hosts are re-placed between their new neighbours; the rest keep their ranks.
+            for index in source where hosts.indices.contains(index) { meta[hosts[index].id]?.rank = .nan }
+            hosts.move(fromOffsets: source, toOffset: destination)
+            try commit(edited: [])
+        }
     }
 
     // MARK: Groups
@@ -115,45 +134,53 @@ final class HostStore: ObservableObject {
     /// A move inside one group's section (offsets are within that section). The other
     /// hosts keep their places in the whole list.
     func move(inGroup group: String?, fromOffsets source: IndexSet, toOffset destination: Int) throws {
-        let section = hosts.filter { $0.group == group }.map(\.id)
-        var reordered = section
-        reordered.move(fromOffsets: source, toOffset: destination)
-        guard reordered != section else { return }
-        for index in source where section.indices.contains(index) { meta[section[index]]?.rank = .nan }
-        var slots = reordered.makeIterator()
-        let byID = Dictionary(hosts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        hosts = hosts.map { $0.group == group ? byID[slots.next()!]! : $0 }
-        try commit(edited: [])
+        try transaction {
+            let section = hosts.filter { $0.group == group }.map(\.id)
+            var reordered = section
+            reordered.move(fromOffsets: source, toOffset: destination)
+            guard reordered != section else { return }
+            for index in source where section.indices.contains(index) { meta[section[index]]?.rank = .nan }
+            var slots = reordered.makeIterator()
+            let byID = Dictionary(hosts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            hosts = hosts.map { $0.group == group ? byID[slots.next()!]! : $0 }
+            try commit(edited: [])
+        }
     }
 
     /// Puts a host in a group (nil: ungrouped).
     func setGroup(_ group: String?, for id: UUID) throws {
-        guard let index = hosts.firstIndex(where: { $0.id == id }), hosts[index].group != group else { return }
-        hosts[index].group = group
-        try commit(edited: [id])
+        try transaction {
+            guard let index = hosts.firstIndex(where: { $0.id == id }), hosts[index].group != group else { return }
+            hosts[index].group = group
+            try commit(edited: [id])
+        }
     }
 
     /// Renames a group on every host in it (into another group's name: they join it).
     func renameGroup(_ old: String, to new: String) throws {
-        guard old != new else { return }
-        var edited: Set<UUID> = []
-        for index in hosts.indices where hosts[index].group == old {
-            hosts[index].group = new
-            edited.insert(hosts[index].id)
+        try transaction {
+            guard old != new else { return }
+            var edited: Set<UUID> = []
+            for index in hosts.indices where hosts[index].group == old {
+                hosts[index].group = new
+                edited.insert(hosts[index].id)
+            }
+            guard !edited.isEmpty else { return }
+            try commit(edited: edited)
         }
-        guard !edited.isEmpty else { return }
-        try commit(edited: edited)
     }
 
     /// Ends a group: its hosts stay, ungrouped.
     func deleteGroup(_ name: String) throws {
-        var edited: Set<UUID> = []
-        for index in hosts.indices where hosts[index].group == name {
-            hosts[index].group = nil
-            edited.insert(hosts[index].id)
+        try transaction {
+            var edited: Set<UUID> = []
+            for index in hosts.indices where hosts[index].group == name {
+                hosts[index].group = nil
+                edited.insert(hosts[index].id)
+            }
+            guard !edited.isEmpty else { return }
+            try commit(edited: edited)
         }
-        guard !edited.isEmpty else { return }
-        try commit(edited: edited)
     }
 
     // MARK: Import

@@ -81,6 +81,9 @@ public protocol RemoteFileSystem: AnyObject, Sendable {
     /// and closes the handle; the partial remote file is left for the caller to deal with.
     @discardableResult
     func upload(from localURL: URL, to remotePath: String, progress: TransferProgressHandler?) async throws -> UInt64
+    /// Create exclusively and remove our own incomplete file on failure.
+    func uploadNew(from localURL: URL, to path: String, permissions: UInt32?,
+                   progress: TransferProgressHandler?) async throws -> UInt64
     func makeDirectory(_ path: String) async throws
     func removeDirectory(_ path: String) async throws
     func removeFile(_ path: String) async throws
@@ -94,6 +97,34 @@ public protocol RemoteFileSystem: AnyObject, Sendable {
 }
 
 extension RemoteFileSystem {
+    /// Never open a selected replacement for truncation. Publish a completed
+    /// sibling with one rename, or leave the original alone if rename is refused.
+    public func uploadFile(from localURL: URL, to path: String, replacing: Bool,
+                           progress: TransferProgressHandler? = nil) async throws -> UInt64 {
+        guard replacing else {
+            return try await uploadNew(from: localURL, to: path, permissions: nil, progress: progress)
+        }
+        let original = try await lstat(path)
+        guard original.kind == .file, let mode = original.permissions else {
+            throw SFTPError.failure(path: path, message: "Only regular files can be replaced")
+        }
+        let temporary = RemotePath.join(RemotePath.parent(of: path), ".clack-\(UUID().uuidString).part")
+        let count = try await uploadNew(from: localURL, to: temporary, permissions: 0o600, progress: progress)
+        do {
+            try Task.checkCancellation()
+            try await setPermissions(temporary, mode & 0o777)
+            try Task.checkCancellation()
+            try await rename(temporary, to: path)
+            return count
+        } catch {
+            await Task { try? await self.removeFile(temporary) }.value
+            if case SFTPError.failure = error {
+                throw SFTPError.failure(path: path, message: "Couldn’t replace the file. Try a different name")
+            }
+            throw error
+        }
+    }
+
     /// Removes `path` and, for a directory, everything inside it, depth first. Symlinks
     /// are removed, never followed. Stops at the first error.
     public func removeTree(_ path: String) async throws {

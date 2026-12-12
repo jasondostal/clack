@@ -20,6 +20,30 @@ final class QuickConnectPasteTests: XCTestCase {
         XCTAssertEqual(address("ssh ops@gate.example.net:2022 -p 2222")?.port, 2222, "-p wins, as in ssh")
     }
 
+    func testEditorUsesSameDestinationAsQuickConnect() throws {
+        for command in ["ssh -i ~/.ssh/id -p 2201 -l deploy server", "ssh -l deploy -p2201 server",
+                        "ssh://deploy@server:2201/"] {
+            let quick = try QuickConnectAddress.parse(command)
+            let fields = try XCTUnwrap(HostAddressInput.split(command))
+            XCTAssertEqual(fields.username, quick.username)
+            XCTAssertEqual(fields.hostname, quick.hostname)
+            XCTAssertEqual(fields.port, quick.port)
+        }
+    }
+
+    func testInvalidPortsAndPathsNeverBecomeAnotherHost() {
+        for text in ["u@host:path", "u@host/path", "u@[::1]:xyz", "u@[::1]junk", "ssh -p bad u@host"] {
+            XCTAssertNil(address(text))
+            XCTAssertNotNil(HostAddressInput.hostnameProblem(HostAddressInput.split(text)?.hostname ?? text))
+        }
+    }
+
+    func testLinkDoesNotCopyPasswordToUsername() {
+        XCTAssertEqual(QuickConnectAddress.normalized("ssh://ops:secret@box"), "ops@box")
+        XCTAssertEqual(QuickConnectAddress.normalized("ssh://ops%3Asecret@box"), "ops@box")
+        XCTAssertNil(address("ops:secret@box"))
+    }
+
     func testBadPastesSayWhy() {
         XCTAssertThrowsError(try QuickConnectAddress.parse("ssh deploy@build.example.net -p 99999")) {
             XCTAssertEqual($0 as? QuickConnectAddress.ParseError, .badPort)

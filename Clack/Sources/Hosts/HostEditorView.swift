@@ -23,6 +23,10 @@ struct HostEditorView: View {
     @State private var usesKey = false
     @State private var keyID: UUID?
     @State private var password = ""
+    @State private var forgetPassword = false
+    @State private var moreOptions = false
+    @State private var confirmDiscard = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var hasSavedPassword = false
     @State private var startupCommand = ""
     @State private var carrier: Carrier = .ssh
@@ -45,6 +49,7 @@ struct HostEditorView: View {
     /// Fields left at least once: their problems may show.
     @State private var visited: Set<Field> = []
     @State private var triedSave = false
+    @State private var invalidKeyAttempts = 0
     /// "Split into user deploy and port 2222", after a user@host:port went into Hostname.
     @State private var splitNote: String?
 
@@ -56,8 +61,9 @@ struct HostEditorView: View {
     private func next(after field: Field) -> Field? {
         let order: [Field] = usesKey ? [.hostname, .username, .port, .name, .command]
                                      : [.hostname, .username, .port, .name, .password, .command]
-        guard let index = order.firstIndex(of: field), index + 1 < order.count else { return nil }
-        return order[index + 1]
+        let fields = moreOptions ? order : order.filter { $0 != .command }
+        guard let index = fields.firstIndex(of: field), index + 1 < fields.count else { return nil }
+        return fields[index + 1]
     }
 
     private struct Snapshot: Equatable {
@@ -95,7 +101,7 @@ struct HostEditorView: View {
     /// Stands in for a host not saved yet: nothing refers to it.
     private static let newHostID = UUID()
 
-    private var hasChanges: Bool { initial != nil && initial != snapshot }
+    private var hasChanges: Bool { initial != nil && (initial != snapshot || forgetPassword) }
 
     private var problems: [Field: String] {
         var found: [Field: String] = [:]
@@ -118,24 +124,40 @@ struct HostEditorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PanelHeader(title: title, closeLabel: "Cancel", close: { dismiss() }) {
+            PanelHeader(title: title, closeLabel: "Cancel", close: {
+                if hasChanges { confirmDiscard = true } else { dismiss() }
+            }) {
                 Button("Save") { Task { await attemptSave() } }
                     .buttonStyle(KeycapButtonStyle(kind: .primary, compact: true))
-                    .disabled(saving)
+                    .disabled(saving || !loaded)
                     .padding(.trailing, Space.s)
             }
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: Space.xxl) {
+                    VStack(alignment: .leading, spacing: Space.xl) {
                         addressSection
-                        HostGroupPicker(group: $group, groups: hosts.groupNames).id(EditorSection.group)
                         carrierSection
-                        routeSection.id(EditorSection.route)
-                        authSection
-                        commandSection
-                        forwardsSection.id(EditorSection.forwards)
-                        AgentForwardingSection(setting: $agentForwarding, carrier: carrier,
-                                               signInKeyID: usesKey ? keyID : nil, keys: keys).id(EditorSection.agent)
+                        authSection.id("signIn")
+                        DisclosureGroup(isExpanded: $moreOptions) {
+                            VStack(alignment: .leading, spacing: Space.xl) {
+                                HostGroupPicker(group: $group, groups: hosts.groupNames).id(EditorSection.group)
+                                commandSection
+                                routeSection.id(EditorSection.route)
+                                forwardsSection.id(EditorSection.forwards)
+                                AgentForwardingSection(setting: $agentForwarding, carrier: carrier,
+                                                       signInKeyID: usesKey ? keyID : nil, keys: keys).id(EditorSection.agent)
+                            }
+                            .padding(.top, Space.m)
+                        } label: {
+                            VStack(alignment: .leading, spacing: Space.xs) {
+                                Label("More options", systemImage: "slider.horizontal.3")
+                                    .font(.body.weight(.semibold)).foregroundStyle(p.text.color)
+                                Text("Group, startup command, jump host and forwarding")
+                                    .font(.footnote).foregroundStyle(p.textSecondary.color)
+                            }
+                            .padding(.vertical, Space.s)
+                        }
+                        .tint(p.accent.color)
                     }
                     .padding(.horizontal, Space.gutter)
                     .padding(.top, Space.m)
@@ -149,6 +171,9 @@ struct HostEditorView: View {
                     proxy.scrollTo(section, anchor: .top)
                 }
                 #endif
+                .onChange(of: invalidKeyAttempts) { _, _ in
+                    proxy.scrollTo("signIn", anchor: .top)
+                }
                 .onChange(of: focus) { old, new in
                     if let old {
                         visited.insert(old)
@@ -163,7 +188,12 @@ struct HostEditorView: View {
             }
         }
         .canvasBackground()
-        .interactiveDismissDisabled(hasChanges)
+        .disabled(saving)
+        .interactiveDismissDisabled(hasChanges || saving)
+        .alert("Discard your changes?", isPresented: $confirmDiscard) {
+            Button("Discard changes", role: .destructive) { dismiss() }
+            Button("Keep editing", role: .cancel) {}
+        }
         .sheet(item: $editingForward) { edit in
             ForwardRuleEditorView(
                 original: edit.rule,
@@ -206,13 +236,15 @@ struct HostEditorView: View {
 
     private var addressSection: some View {
         VStack(alignment: .leading, spacing: Space.m) {
-            SectionLabel("Address")
             PanelField(label: "Hostname", text: $hostname, placeholder: "server.example.net",
                         mono: true, keyboard: .URL, field: .hostname, focus: $focus,
                         problem: shownProblem(.hostname),
                         note: splitNote, submit: submitLabel(.hostname)) { advance(from: .hostname) }
             VStack(alignment: .leading, spacing: Space.s) {
-                HStack(alignment: .top, spacing: Space.m) {
+                let layout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.m))
+                    : AnyLayout(HStackLayout(alignment: .top, spacing: Space.m))
+                layout {
                     PanelField(label: "Username", text: $username, placeholder: "root", mono: true,
                                 field: .username, focus: $focus, problem: shownProblem(.username),
                                 showsMessages: false,
@@ -221,7 +253,7 @@ struct HostEditorView: View {
                                 keyboard: .numbersAndPunctuation, field: .port, focus: $focus,
                                 problem: shownProblem(.port), showsMessages: false,
                                 submit: submitLabel(.port)) { advance(from: .port) }
-                        .frame(width: 104)
+                        .frame(width: typeSize.isAccessibilitySize ? nil : 104)
                 }
                 // The narrow port column can't hold a sentence: the row's problems go under it.
                 ForEach([Field.username, .port], id: \.self) { field in
@@ -230,7 +262,7 @@ struct HostEditorView: View {
             }
             PanelField(label: "Name", text: $name,
                         placeholder: hostname.isEmpty ? "Optional" : hostname.trimmingCharacters(in: .whitespaces),
-                        field: .name, focus: $focus, hint: "Shown on the host's card. The hostname if empty.",
+                        field: .name, focus: $focus, hint: nil,
                         submit: submitLabel(.name)) { advance(from: .name) }
         }
     }
@@ -238,10 +270,10 @@ struct HostEditorView: View {
     private var carrierSection: some View {
         VStack(alignment: .leading, spacing: Space.m) {
             SectionLabel("Connect with")
-            ChoiceTiles(options: [
-                .init(value: Carrier.ssh, title: "SSH", detail: "Works with any SSH server. Drops when the network changes.",
+            ConnectionChoice(options: [
+                .init(value: Carrier.ssh, title: "SSH", detail: "Standard SSH. Reconnect if your network changes.",
                       symbol: "point.3.connected.trianglepath.dotted"),
-                .init(value: Carrier.mosh, title: "Mosh", detail: "Survives sleep and network changes. Needs mosh on the server.",
+                .init(value: Carrier.mosh, title: "Mosh", detail: "Roam between networks. Requires mosh-server.",
                       symbol: "antenna.radiowaves.left.and.right"),
             ], selection: $carrier)
         }
@@ -395,10 +427,10 @@ struct HostEditorView: View {
     private var authSection: some View {
         VStack(alignment: .leading, spacing: Space.m) {
             SectionLabel("Sign in with")
-            ChoiceTiles(options: [
-                .init(value: false, title: "Password", detail: "Saved on this device, or asked for each time.",
+            ConnectionChoice(options: [
+                .init(value: false, title: "Password", detail: "",
                       symbol: "ellipsis.rectangle"),
-                .init(value: true, title: "Key", detail: "A key made on this iPhone or imported into Clack.",
+                .init(value: true, title: "Key", detail: "",
                       symbol: "key.horizontal"),
             ], selection: $usesKey)
             if usesKey {
@@ -406,7 +438,7 @@ struct HostEditorView: View {
                     Text("Key")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(p.textSecondary.color)
-                    HStack(spacing: Space.s) {
+                    AdaptiveStack(spacing: Space.s) {
                         Menu {
                             ForEach(keys) { key in
                                 Button { keyID = key.id } label: {
@@ -447,13 +479,34 @@ struct HostEditorView: View {
                 }
             } else {
                 PanelField(label: "Password", text: $password,
-                            placeholder: hasSavedPassword ? "Saved (type to replace)" : "Optional",
+                            placeholder: hasSavedPassword && !forgetPassword ? "Saved (type to replace)" : "Optional",
                             secure: true, field: .password, focus: $focus,
-                            hint: (keysSync ? "Stored in iCloud Keychain." : "Stored in the Keychain on this device only.")
-                                + " Leave empty to be asked each time.",
+                            hint: passwordHint,
                             submit: submitLabel(.password)) { advance(from: .password) }
+                if hasSavedPassword && password.isEmpty {
+                    Button {
+                        forgetPassword.toggle()
+                    } label: {
+                        Label(forgetPassword ? "Keep saved password" : "Forget saved password",
+                              systemImage: forgetPassword ? "arrow.uturn.backward" : "trash")
+                            .foregroundStyle(forgetPassword ? p.accent.color : p.error.color)
+                            .font(.subheadline.weight(.medium))
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
+    }
+
+    private var passwordHint: String {
+        if !password.isEmpty { return keysSync ? "Save in iCloud Keychain." : "Save in Keychain on this device." }
+        guard hasSavedPassword else { return "Leave blank to enter it each time." }
+        if forgetPassword {
+            return keysSync ? "Saving removes this password from iCloud Keychain on all synced devices."
+                            : "Saving removes this password. Clack will ask each time."
+        }
+        return "Leave blank to keep the saved password."
     }
 
     private var commandSection: some View {
@@ -494,12 +547,14 @@ struct HostEditorView: View {
     }
 
     private func attemptSave() async {
+        guard loaded, !saving else { return }
         splitHostname(includePort: true)
         let ordered = Field.allCases.filter { problems[$0] != nil }
         guard ordered.isEmpty, keyProblem == nil else {
             withAnimation(Motion.animation(reduceMotion: reduceMotion)) { triedSave = true }
             Haptics.warning()
             focus = ordered.first
+            if ordered.isEmpty { invalidKeyAttempts += 1 }
             return
         }
         await save()
@@ -524,9 +579,17 @@ struct HostEditorView: View {
             }
         }
         if let original {
-            hasSavedPassword = (try? await CredentialStore.shared.password(hostID: original.id)) != nil
+            do {
+                hasSavedPassword = try await CredentialStore.shared.password(hostID: original.id) != nil
+            } catch {
+                errorMessage = error.localizedDescription
+            }
         }
         keys = (try? await CredentialStore.shared.listKeys()) ?? []
+        moreOptions = group != nil || !startupCommand.isEmpty || jumpHostID != nil || !forwards.isEmpty || agentForwarding.isEnabled
+        #if DEBUG
+        if LaunchOptions.editorScroll != nil || LaunchOptions.editorFocus == "command" { moreOptions = true }
+        #endif
         initial = snapshot
         loaded = true
         #if DEBUG
@@ -568,15 +631,35 @@ struct HostEditorView: View {
         host.group = group
         host.agentForwarding = agentForwarding
         do {
-            if usesKey {
-                try await CredentialStore.shared.deletePassword(hostID: host.id)
-            } else if !password.isEmpty {
-                try await CredentialStore.shared.setPassword(password, hostID: host.id)
-            }
-            try hosts.save(host)
+            try await hosts.save(host, password: password, forget: forgetPassword)
             dismiss()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+}
+
+extension HostStore {
+    /// Keep the keychain and the saved profile together if the profile write fails.
+    func save(_ host: HostProfile, password: String, forget: Bool,
+              credentials: CredentialStore = .shared) async throws {
+        let remove = host.auth != .password || (forget && password.isEmpty)
+        guard remove || !password.isEmpty else { return try save(host) }
+        let previous = try await credentials.password(hostID: host.id)
+        if remove {
+            if previous != nil { try await credentials.deletePassword(hostID: host.id) }
+        } else {
+            try await credentials.setPassword(password, hostID: host.id)
+        }
+        do {
+            try save(host)
+        } catch {
+            if let previous {
+                try await credentials.setPassword(previous, hostID: host.id)
+            } else if !remove {
+                try await credentials.deletePassword(hostID: host.id)
+            }
+            throw error
         }
     }
 }

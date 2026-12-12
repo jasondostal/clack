@@ -92,6 +92,28 @@ final class SFTPIntegrationTests: XCTestCase {
 
     // MARK: Tests
 
+    func testSafeReplacementAndExclusiveCreation() async throws {
+        let (sftp, root) = try await session()
+        let dir = try localTemp()
+        let file = try randomFile(4096, in: dir)
+        let destination = RemotePath.join(root, "replace")
+        _ = try await sftp.uploadFile(from: file, to: destination, replacing: false)
+        try await sftp.setPermissions(destination, 0o600)
+        try Data("new".utf8).write(to: file)
+        do {
+            _ = try await sftp.uploadFile(from: file, to: destination, replacing: false)
+            XCTFail("An unconfirmed upload must not overwrite a file")
+        } catch is SFTPError {}
+        let before = try await sftp.stat(destination)
+        XCTAssertEqual(before.size, 4096)
+        _ = try await sftp.uploadFile(from: file, to: destination, replacing: true)
+        let after = try await sftp.stat(destination)
+        XCTAssertEqual(after.size, 3)
+        XCTAssertEqual(after.permissions.map { $0 & 0o777 }, 0o600)
+        let entries = try await sftp.list(root)
+        XCTAssertEqual(entries.map(\.name), ["replace"])
+    }
+
     func testHandshakeAndHome() async throws {
         let (sftp, root) = try await session()
         XCTAssertEqual(sftp.serverVersion, 3)

@@ -93,11 +93,15 @@ private struct SessionMenuPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
-            list
-            actions
+            header.layoutPriority(2)
+            list.layoutPriority(1)
+            ViewThatFits(in: .vertical) {
+                actions.fixedSize(horizontal: false, vertical: true)
+                ScrollView { actions }
+                    .scrollBounceBehavior(.basedOnSize)
+            }
         }
-        .frame(maxWidth: 520)
+        .frame(maxWidth: compact ? 780 : 520)
         .background(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).fill(p.surface.color))
         .overlay(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).strokeBorder(p.stroke.color, lineWidth: 1))
         .padding(.horizontal, Space.s)
@@ -211,7 +215,7 @@ private struct SessionMenuPanel: View {
 
     private var actions: some View {
         VStack(alignment: .leading, spacing: Space.s) {
-            if !compact {
+            if !compact && manager.sessions.count > 1 {
                 Text(current.title)
                     .font(Typeface.mono(12, .semibold, relativeTo: .caption))
                     .foregroundStyle(p.textSecondary.color)

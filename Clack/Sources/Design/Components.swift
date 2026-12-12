@@ -40,7 +40,7 @@ struct KeycapButtonStyle: ButtonStyle {
             .font(compact ? .subheadline.weight(.semibold) : .body.weight(.semibold))
             .foregroundStyle(legend)
             .padding(.horizontal, compact ? Space.m : Space.l)
-            .frame(minHeight: compact ? 36 : 48)
+            .frame(minHeight: compact ? 42 : 48)
             .background {
                 RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
                     .fill(face)
@@ -145,7 +145,7 @@ struct AdaptiveStack<Content: View>: View {
     }
 }
 
-/// A small label above a group of fields: "ADDRESS".
+/// Section headings stay readable above the controls.
 struct SectionLabel: View {
     let text: String
 
@@ -153,9 +153,8 @@ struct SectionLabel: View {
     @Environment(\.palette) private var p
 
     var body: some View {
-        Text(text.uppercased())
-            .font(Typeface.mono(11, .semibold, relativeTo: .caption))
-            .tracking(1.2)
+        Text(text)
+            .font(.subheadline.weight(.semibold))
             .foregroundStyle(p.textSecondary.color)
             .accessibilityAddTraits(.isHeader)
     }
@@ -301,6 +300,55 @@ struct ChoiceTiles<Value: Hashable>: View {
     }
 }
 
+/// Compact protocol and sign-in choices share one explanation below the selection.
+struct ConnectionChoice<Value: Hashable>: View {
+    let options: [ChoiceTiles<Value>.Option]
+    @Binding var selection: Value
+    @Environment(\.palette) private var p
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            AdaptiveStack(spacing: Space.xs) {
+                ForEach(options, id: \.value) { option in
+                    let selected = option.value == selection
+                    Button {
+                        if !selected { Haptics.key() }
+                        selection = option.value
+                    } label: {
+                        Label(option.title, systemImage: option.symbol)
+                            .labelStyle(TightLabelStyle())
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(selected ? p.text.color : p.textSecondary.color)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+                                .fill(selected ? p.raised.color : .clear))
+                            .overlay(alignment: size.isAccessibilitySize ? .leading : .bottom) {
+                                if selected {
+                                    Capsule().fill(p.accent.color)
+                                        .frame(width: size.isAccessibilitySize ? 3 : 28,
+                                               height: size.isAccessibilitySize ? 24 : 3)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityHint(option.detail)
+                }
+            }
+            .padding(Space.xs)
+            .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(p.surface.color))
+            if let option = options.first(where: { $0.value == selection }), !option.detail.isEmpty {
+                Text(option.detail)
+                    .font(.footnote)
+                    .foregroundStyle(p.textSecondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
 // MARK: Badges
 
 /// ssh / mosh, as a small keycap legend.
@@ -341,7 +389,7 @@ struct PanelScaffold<Trailing: View, Content: View>: View {
         VStack(spacing: 0) {
             PanelHeader(title: title, closeLabel: closeLabel, close: close) { trailing }
             ScrollView {
-                VStack(alignment: .leading, spacing: Space.xxl) { content }
+                VStack(alignment: .leading, spacing: Space.xl) { content }
                     .padding(.horizontal, Space.gutter)
                     .padding(.top, Space.m)
                     .padding(.bottom, Space.xxl)

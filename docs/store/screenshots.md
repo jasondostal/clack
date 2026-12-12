@@ -16,7 +16,7 @@ the in-memory demo file tree, placeholder keys.
 | 3 | 03-sessions.png | Hosts with three sessions open: the strip with live previews, OPEN and NEEDS YOU pills, a host reached "via build box" |
 | 4 | 04-session-menu.png | The session menu: switch sessions, Find, Files, New session, End session |
 | 5 | 05-find.png | Find in the scrollback: "36 of 61", the current match highlighted |
-| 6 | 06-files.png | Files: the SFTP browser (folders, a link, sizes, permissions) |
+| 6 | 06-files.png | Files: the SFTP browser (folder search, folders, a link, sizes, permissions) |
 | 7 | 07-snippets.png | The snippets panel over a session |
 | 8 | 08-host-key.png | A new server's key to check: fingerprint, Cancel / Trust and connect |
 | 9 | 09-keys.png | Keys: an RSA and two Ed25519 keys, and which hosts use them |

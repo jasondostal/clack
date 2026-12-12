@@ -21,7 +21,7 @@ A KEY ROW FOR THE SHELL
 Esc, Ctrl (tap for one key, double-tap to lock), Tab, arrows that repeat when held, and the symbols a shell needs, above the keyboard. Haptics per key and an optional key click. Pinch to change the text size.
 
 FILES
-Browse a host's files over SFTP: open, preview and share files, upload from the Files app, make folders, rename and delete.
+Browse a host's files over SFTP: search a folder, preview and share files, upload from the Files app, make folders, rename and delete.
 
 SNIPPETS
 Save the commands you type often and send them from the session bar with one tap, or type them without Return to edit first.

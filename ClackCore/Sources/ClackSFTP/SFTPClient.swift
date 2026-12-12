@@ -387,6 +387,16 @@ public final class SFTPClient: RemoteFileSystem, @unchecked Sendable {
 
     @discardableResult
     public func upload(from localURL: URL, to remotePath: String, progress: TransferProgressHandler? = nil) async throws -> UInt64 {
+        try await writeFile(from: localURL, to: remotePath, exclusive: false, permissions: nil, progress: progress)
+    }
+
+    public func uploadNew(from localURL: URL, to path: String, permissions: UInt32?,
+                          progress: TransferProgressHandler?) async throws -> UInt64 {
+        try await writeFile(from: localURL, to: path, exclusive: true, permissions: permissions, progress: progress)
+    }
+
+    private func writeFile(from localURL: URL, to remotePath: String, exclusive: Bool,
+                           permissions: UInt32?, progress: TransferProgressHandler?) async throws -> UInt64 {
         let options = transferOptions
         let input: FileHandle
         do {
@@ -397,7 +407,8 @@ public final class SFTPClient: RemoteFileSystem, @unchecked Sendable {
         defer { try? input.close() }
         let total = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? NSNumber)?.uint64Value
 
-        let handle = try await openHandle(remotePath, flags: [.write, .create, .truncate])
+        let flags: SFTPOpenFlags = exclusive ? [.write, .create, .exclusive] : [.write, .create, .truncate]
+        let handle = try await openHandle(remotePath, flags: flags, attributes: SFTPAttributes(permissions: permissions))
         do {
             progress?(TransferProgress(completed: 0, total: total))
             let sent = try await withThrowingTaskGroup(of: UInt64.self) { group in
@@ -439,6 +450,7 @@ public final class SFTPClient: RemoteFileSystem, @unchecked Sendable {
             return sent
         } catch {
             await closeQuietly(handle)
+            if exclusive { await Task { try? await self.removeFile(remotePath) }.value }
             throw error
         }
     }

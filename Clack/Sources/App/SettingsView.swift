@@ -51,11 +51,11 @@ struct SettingsView: View {
             }
             PanelSection("Key row") {
                 VStack(spacing: 0) {
-                    toggleRow("Key sound", detail: "A soft click per key. Off: the system keyboard click, if it's on in iOS Settings. Muted by the silent switch either way.",
+                    toggleRow("Key sound", detail: "Use Clack’s click instead of the system sound. Silent mode mutes both.",
                               isOn: $keySound)
                         .onChange(of: keySound) { _, on in if on { KeySound.preview() } }
                     CardDivider()
-                    toggleRow("Haptics", detail: "A light tap per key, and once more when a held arrow starts repeating.",
+                    toggleRow("Haptics", detail: "Feel each tap and the start of arrow repeat.",
                               isOn: $keyHaptics)
                 }
                 .cardBackground()
@@ -68,7 +68,7 @@ struct SettingsView: View {
                     }
                 }
                 .cardBackground()
-                SectionNote("The bolt in the session bar shows it working: outline while armed, filled while predicted typing is on screen, struck through when off.")
+                SectionNote("The bolt lights up while Clack predicts your typing. Tap it in a session to change modes.")
             }
             AppLockSettingsSection(lock: .shared).id(AppLockSettingsSection.id)
             BellSettingsSection().id(BellSettingsSection.id)

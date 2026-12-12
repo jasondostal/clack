@@ -80,6 +80,7 @@ final class FileBrowserModel: ObservableObject {
     @Published private(set) var linkedDirectories: Set<String> = []
     @Published private(set) var isLoading = false
     @Published var showHidden = false
+    @Published var query = ""
     @Published var notice: BrowserNotice?
     @Published private(set) var transfers: [FileTransfer] = []
     @Published var handoff: FileHandoff?
@@ -107,7 +108,9 @@ final class FileBrowserModel: ObservableObject {
     /// What the list shows: hidden files filtered, folders first, then by name the way
     /// Finder sorts ("file2" before "file10", case-insensitive).
     var visibleEntries: [RemoteFileEntry] {
-        Self.arrange(entries, showHidden: showHidden, linkedDirectories: linkedDirectories)
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = text.isEmpty ? entries : entries.filter { $0.name.localizedStandardContains(text) }
+        return Self.arrange(matches, showHidden: showHidden, linkedDirectories: linkedDirectories)
     }
 
     nonisolated static func arrange(_ entries: [RemoteFileEntry], showHidden: Bool,
@@ -249,6 +252,7 @@ final class FileBrowserModel: ObservableObject {
             guard generation == loadGeneration, !closed else { return }
             entries = listed
             linkedDirectories = links
+            if path != target { query = "" }
             path = target
             if isNavigation { notice = nil }
         } catch {
@@ -375,8 +379,15 @@ final class FileBrowserModel: ObservableObject {
     /// Uploads each file into the current folder (replacing same-named files). URLs from
     /// the document picker are security-scoped; access is held for the transfer.
     @discardableResult
-    func upload(_ urls: [URL]) -> [UUID] {
+    func upload(_ urls: [URL], replacing confirmed: Set<String> = []) -> [UUID] {
         guard let fs = fileSystem, let path else { return [] }
+        let names = urls.map(\.lastPathComponent)
+        let busy = Set(activeTransfers.filter { $0.direction == .upload }.map(\.remotePath))
+        guard Set(names).count == names.count,
+              !names.contains(where: { busy.contains(RemotePath.join(path, $0)) }) else {
+            notice = BrowserNotice(text: "Two uploads have the same name. Upload one at a time or rename one first.")
+            return []
+        }
         var ids: [UUID] = []
         for url in urls {
             let id = UUID()
@@ -390,18 +401,13 @@ final class FileBrowserModel: ObservableObject {
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 do {
-                    let count = try await fs.upload(from: url, to: remote) { progress in
+                    let count = try await fs.uploadFile(from: url, to: remote, replacing: confirmed.contains(url.lastPathComponent)) { progress in
                         guard throttle.shouldReport(progress) else { return }
                         Task { @MainActor in self?.update(id, progress) }
                     }
                     self?.finish(id, .done, completed: count)
                     if self?.path == folder { await self?.refresh() }
                 } catch {
-                    // A half-written file is worse than none (it was truncated anyway).
-                    // Its own task: this one may be cancelled, which would stop the request.
-                    if !Self.isConnectionError(error) {
-                        await Task { try? await fs.removeFile(remote) }.value
-                    }
                     self?.finish(id, error: error)
                     if self?.path == folder { await self?.refresh() }
                 }

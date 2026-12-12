@@ -61,16 +61,26 @@ enum SessionTarget: Identifiable, Equatable {
 
     /// Which host a session is to, for "that host already has a session open": a saved
     /// host by its id (whether opened from its card or resumed), a quick-connect host by
-    /// its address, the demo as itself.
+    /// its endpoint, protocol and sign-in choice, the demo as itself.
     var hostKey: String {
         switch self {
         case .host(let host): return "host-" + host.id.uuidString
-        case .quick(let host): return "quick-" + HostKeyTrust.endpoint(hostname: host.hostname, port: host.port,
-                                                                        username: host.username).lowercased()
+        case .quick(let host): return Self.quickKey(host)
         case .resumed(let record):
-            return record.isSavedHost ? "host-" + record.host.id.uuidString : "quick-" + record.endpoint.lowercased()
+            return record.isSavedHost ? "host-" + record.host.id.uuidString : Self.quickKey(record.host)
         case .demo: return "demo"
         }
+    }
+
+    private static func quickKey(_ host: HostProfile) -> String {
+        let endpoint = HostKeyTrust.endpoint(hostname: host.hostname.lowercased(), port: host.port,
+                                             username: host.username)
+        let credential: String
+        switch host.auth {
+        case .password: credential = "password"
+        case .key(let id): credential = id.uuidString
+        }
+        return "quick-\(host.carrier.rawValue)-\(credential)-\(endpoint)"
     }
 
     /// True when the carrier can't outlive iOS suspending the app (plain SSH): such a

@@ -170,13 +170,28 @@ final class DemoFileSystem: RemoteFileSystem, @unchecked Sendable {
     }
 
     func upload(from localURL: URL, to remotePath: String, progress: TransferProgressHandler?) async throws -> UInt64 {
+        try await writeFile(from: localURL, to: remotePath, exclusive: false, permissions: nil, progress: progress)
+    }
+
+    func uploadNew(from localURL: URL, to path: String, permissions: UInt32?,
+                          progress: TransferProgressHandler?) async throws -> UInt64 {
+        try await writeFile(from: localURL, to: path, exclusive: true, permissions: permissions, progress: progress)
+    }
+
+    private func writeFile(from localURL: URL, to remotePath: String, exclusive: Bool,
+                           permissions: UInt32?, progress: TransferProgressHandler?) async throws -> UInt64 {
         try begin(.upload)
         try lock.withLock {
             guard let parent = nodes[Self.parent(remotePath)], parent.kind == .directory else {
                 throw SFTPError.noSuchFile(path: remotePath, message: "No such file")
             }
             guard parent.permissions & 0o200 != 0 else { throw SFTPError.permissionDenied(path: remotePath, message: "Permission denied") }
-            nodes[remotePath] = Node(kind: .file, content: Data(), permissions: 0o644, modified: Date())
+            if exclusive && nodes[remotePath] != nil { throw SFTPError.failure(path: remotePath, message: "File exists") }
+            nodes[remotePath] = Node(kind: .file, content: Data(), permissions: permissions ?? 0o644, modified: Date())
+        }
+        var finished = false
+        defer {
+            if exclusive && !finished { lock.withLock { nodes[remotePath] = nil } }
         }
         let input: FileHandle
         do {
@@ -196,6 +211,7 @@ final class DemoFileSystem: RemoteFileSystem, @unchecked Sendable {
             progress?(TransferProgress(completed: done, total: total))
             if chunkDelay > 0 { try await Task.sleep(nanoseconds: UInt64(chunkDelay * 1_000_000_000)) }
         }
+        finished = true
         return done
     }
 

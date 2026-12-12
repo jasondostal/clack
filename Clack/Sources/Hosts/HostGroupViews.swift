@@ -48,10 +48,6 @@ struct HostGroupPicker: View {
                     .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Group: " + (group ?? "none"))
-                Text("Hosts in a group are listed together under its name on the hosts screen.")
-                    .font(.footnote)
-                    .foregroundStyle(p.textSecondary.color)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .sheet(isPresented: $naming) {

@@ -68,8 +68,8 @@ enum HostGroupCollapse {
 
 /// The hosts screen's search.
 enum HostFilter {
-    /// The search field shows once there are more hosts than this (as in the snippets panel).
-    static let searchThreshold = 6
+    /// Search appears as soon as there is a choice of hosts.
+    static let searchThreshold = 1
 
     /// Hosts matching `query`: every word (case and accent insensitive) somewhere in
     /// the name, hostname, user, group or jump host's name. Name matches first, then

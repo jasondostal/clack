@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /// What the host editor's hostname field understands besides a bare hostname, and the
 /// editor's field checks. Pure functions, for tests.
@@ -15,32 +16,11 @@ enum HostAddressInput {
     ///
     /// `includePort` false: only split at `@` (while typing, `host:` may be half a port).
     static func split(_ input: String, includePort: Bool = true) -> Split? {
-        var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = QuickConnectAddress.normalized(raw)
         var port: Int?
-        var changed = false
-
-        // `ssh -p 2222 user@host` / `ssh user@host -p 2222`, as copied from a terminal.
-        if text.hasPrefix("ssh ") {
-            var words = text.split(whereSeparator: \.isWhitespace).map(String.init).dropFirst()
-            var destination: String?
-            while let word = words.first {
-                words = words.dropFirst()
-                if word == "-p", let value = words.first {
-                    port = Int(value)
-                    words = words.dropFirst()
-                } else if !word.hasPrefix("-") {
-                    destination = destination ?? word
-                }
-            }
-            guard let destination else { return nil }
-            text = destination
-            changed = true
-        }
-        if text.lowercased().hasPrefix("ssh://") {
-            text = String(text.dropFirst(6))
-            if text.hasSuffix("/") { text.removeLast() }
-            changed = true
-        }
+        var changed = text != raw
+        guard !text.hasPrefix("ssh ") else { return nil }
 
         var username: String?
         if let at = text.lastIndex(of: "@") {
@@ -53,7 +33,10 @@ enum HostAddressInput {
             if text.hasPrefix("["), let close = text.firstIndex(of: "]") {
                 let after = text[text.index(after: close)...]
                 let host = String(text[text.index(after: text.startIndex)..<close])
-                if after.hasPrefix(":"), let value = Int(after.dropFirst()) { port = value }
+                if !after.isEmpty {
+                    guard after.hasPrefix(":"), let value = Int(after.dropFirst()) else { return nil }
+                    port = value
+                }
                 text = host
                 changed = true
             } else if text.filter({ $0 == ":" }).count == 1, let colon = text.firstIndex(of: ":") {
@@ -75,6 +58,12 @@ enum HostAddressInput {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
         if trimmed.isEmpty { return "Enter the server's hostname or IP address." }
         if trimmed.contains(where: \.isWhitespace) { return "A hostname can't contain spaces." }
+        if trimmed.contains(where: { "[]/@?#".contains($0) || $0.isNewline }) {
+            return "Enter a hostname or IP address without a path."
+        }
+        if trimmed.contains(":"), IPv6Address(trimmed) == nil {
+            return "Check the IPv6 address or enter a numeric port."
+        }
         return nil
     }
 
@@ -90,6 +79,7 @@ enum HostAddressInput {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
         if trimmed.isEmpty { return "Enter the user to log in as." }
         if trimmed.contains(where: \.isWhitespace) { return "A username can't contain spaces." }
+        if trimmed.contains(":") { return "Enter the password separately." }
         return nil
     }
 

@@ -276,6 +276,7 @@ struct SnippetEditorView: View {
     @Environment(\.palette) private var p
     @State private var name = ""
     @State private var bodyText = ""
+    @State private var confirmDiscard = false
     @State private var pressReturn = true
     @State private var loaded = false
     @State private var initial: Snapshot?
@@ -306,7 +307,9 @@ struct SnippetEditorView: View {
     private var nameProblem: String? { SnippetValidation.nameProblem(name) }
 
     var body: some View {
-        PanelScaffold(title: original == nil ? "New snippet" : "Edit snippet", closeLabel: "Cancel", close: { dismiss() }) {
+        PanelScaffold(title: original == nil ? "New snippet" : "Edit snippet", closeLabel: "Cancel", close: {
+            if hasChanges { confirmDiscard = true } else { dismiss() }
+        }) {
             Button("Save") { save() }
                 .buttonStyle(KeycapButtonStyle(kind: .primary, compact: true))
                 .padding(.trailing, Space.s)
@@ -318,7 +321,7 @@ struct SnippetEditorView: View {
                         FieldProblem(text: bodyProblem)
                     } else {
                         Text(pressReturn ? "Typed into the session as is, then Return. Several lines go in like a paste."
-                                         : "Typed into the session as is. Several lines go in like a paste.")
+                                         : "No final Return. Earlier lines may still run when pasted.")
                             .font(.footnote)
                             .foregroundStyle(p.textSecondary.color)
                             .fixedSize(horizontal: false, vertical: true)
@@ -339,7 +342,7 @@ struct SnippetEditorView: View {
                        submit: .done) { focus = nil }
             PanelSection("After sending") {
                 SettingToggleRow(title: "Press Return",
-                                 detail: "On: it runs at once, like a command you typed. Off: it waits at the prompt for you to finish it. Touch and hold a snippet in a session to skip Return once.",
+                                 detail: "Run the command immediately. Turn this off to edit before running. A long press skips Return once.",
                                  isOn: $pressReturn)
                     .cardBackground()
             }
@@ -358,6 +361,10 @@ struct SnippetEditorView: View {
             }
         }
         .interactiveDismissDisabled(hasChanges)
+        .alert("Discard your changes?", isPresented: $confirmDiscard) {
+            Button("Discard changes", role: .destructive) { dismiss() }
+            Button("Keep editing", role: .cancel) {}
+        }
         .confirmationPanel($confirmation)
         .alert("Couldn't save", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button("OK", role: .cancel) {}

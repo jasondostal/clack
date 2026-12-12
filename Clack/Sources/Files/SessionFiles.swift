@@ -97,7 +97,6 @@ struct FilesKey: View {
         }
         .accessibilityLabel("Files")
         .accessibilityHint("Browses the files on \(title)")
-        // -debugSessionFiles is pressed by the session screen itself (SessionView), since
-        // in portrait Files lives in the session menu.
+        // -debugSessionFiles is pressed by the session screen itself (SessionView).
     }
 }

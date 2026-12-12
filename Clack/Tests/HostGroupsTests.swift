@@ -92,8 +92,8 @@ final class HostFilterTests: XCTestCase {
         XCTAssertEqual(names("db"), ["db", "web"], "db by name, web by its hostname")
     }
 
-    func testTheFieldShowsPastAHandful() {
-        XCTAssertEqual(HostFilter.searchThreshold, 6)
+    func testSearchStartsWithTwoHosts() {
+        XCTAssertEqual(HostFilter.searchThreshold, 1)
     }
 }
 
@@ -109,6 +109,32 @@ final class HostGroupStoreTests: XCTestCase {
 
     override func tearDown() async throws {
         try? FileManager.default.removeItem(at: directory)
+    }
+
+    func testPasswordKeepForgetAndRollbackOnDiskFailure() async throws {
+        let credentials = CredentialStore(servicePrefix: "dev.ducktyping.clack.tests." + UUID().uuidString, preferences: nil)
+        let store = HostStore(directory: directory)
+        let server = host("test")
+        try await store.save(server, password: "example", forget: false, credentials: credentials)
+        try await store.save(server, password: "", forget: false, credentials: credentials)
+        let kept = try await credentials.password(hostID: server.id)
+        XCTAssertEqual(kept, "example")
+        try FileManager.default.removeItem(at: directory)
+        try Data().write(to: directory)
+        var changed = server
+        changed.name = "updated"
+        do {
+            try await store.save(changed, password: "new", forget: false, credentials: credentials)
+            XCTFail("A file in place of the directory must prevent saving")
+        } catch {}
+        let restored = try await credentials.password(hostID: server.id)
+        XCTAssertEqual(restored, "example")
+        XCTAssertThrowsError(try store.delete(id: server.id))
+        XCTAssertEqual(store.hosts, [server])
+        try FileManager.default.removeItem(at: directory)
+        try await store.save(server, password: "", forget: true, credentials: credentials)
+        let forgotten = try await credentials.password(hostID: server.id)
+        XCTAssertNil(forgotten)
     }
 
     func testGroupsSurviveARelaunch() throws {

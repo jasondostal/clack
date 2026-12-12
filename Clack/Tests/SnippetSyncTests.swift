@@ -17,6 +17,18 @@ private func snip(_ name: String, _ body: String? = nil, pressReturn: Bool = tru
 
 @MainActor
 final class SnippetStoreTests: XCTestCase {
+    func testDiskFailureLeavesSavedSnippetIntact() throws {
+        let store = SnippetStore(directory: directory)
+        let snippet = Snippet(name: "Greeting", body: "echo hello")
+        try store.save(snippet)
+        let record = store.record(for: snippet.id)
+        try FileManager.default.removeItem(at: directory)
+        try Data().write(to: directory)
+        XCTAssertThrowsError(try store.delete(id: snippet.id))
+        XCTAssertEqual(store.snippets, [snippet])
+        XCTAssertEqual(store.record(for: snippet.id), record)
+    }
+
     private var directory: URL!
 
     override func setUp() async throws {

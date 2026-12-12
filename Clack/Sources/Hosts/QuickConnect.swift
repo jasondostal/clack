@@ -28,7 +28,7 @@ struct QuickConnectAddress: Equatable {
         // Host names never contain @; split at the last one.
         guard let at = text.lastIndex(of: "@") else { throw ParseError.missingUser }
         let username = String(text[..<at])
-        guard !username.isEmpty, !username.contains(where: \.isWhitespace) else { throw ParseError.missingUser }
+        guard !username.isEmpty, !username.contains(":"), !username.contains(where: \.isWhitespace) else { throw ParseError.missingUser }
         let rest = text[text.index(after: at)...]
 
         var hostname: Substring
@@ -49,7 +49,7 @@ struct QuickConnectAddress: Equatable {
             hostname = rest
         }
 
-        guard !hostname.isEmpty, !hostname.contains(where: \.isWhitespace) else { throw ParseError.missingHost }
+        guard HostAddressInput.hostnameProblem(String(hostname)) == nil else { throw ParseError.missingHost }
         var port = 22
         if let portText {
             guard let value = Int(portText), (1...65535).contains(value) else { throw ParseError.badPort }
@@ -73,7 +73,14 @@ struct QuickConnectAddress: Equatable {
         var index = 1
         while index < words.count {
             let word = words[index]
-            if word == "-p", index + 1 < words.count {
+            if word == "-p" && index + 1 == words.count { return text }
+            if word.hasPrefix("-p"), word.count > 2 {
+                port = String(word.dropFirst(2))
+                index += 1
+            } else if word.hasPrefix("-l"), word.count > 2 {
+                user = String(word.dropFirst(2))
+                index += 1
+            } else if word == "-p", index + 1 < words.count {
                 port = words[index + 1]
                 index += 2
             } else if word == "-l", index + 1 < words.count {
@@ -109,9 +116,11 @@ struct QuickConnectAddress: Equatable {
         guard let at = rest.lastIndex(of: "@") else { return rest.removingPercentEncoding ?? rest }
         var user = String(rest[..<at])
         // RFC draft ssh URIs may carry ";fingerprint=…" after the user.
+        if let colon = user.firstIndex(of: ":") { user = String(user[..<colon]) }
         if let semicolon = user.firstIndex(of: ";") { user = String(user[..<semicolon]) }
         let host = String(rest[rest.index(after: at)...])
-        return (user.removingPercentEncoding ?? user) + "@" + (host.removingPercentEncoding ?? host)
+        let login = (user.removingPercentEncoding ?? user).prefix { $0 != ":" }
+        return login + "@" + (host.removingPercentEncoding ?? host)
     }
 
     private static func hostPart(_ hostname: String) -> String {
@@ -139,13 +148,13 @@ struct QuickConnectView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.palette) private var p
-    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var text = ""
     @State private var carrier: Carrier = .ssh
     @State private var usesKey = false
     @State private var keyID: UUID?
     @State private var keys: [StoredKeyInfo] = []
     @State private var loaded = false
+    @State private var importingKey = false
     @State private var triedConnect = false
     @FocusState private var focus: Field?
 
@@ -174,54 +183,80 @@ struct QuickConnectView: View {
                 .disabled(!canConnect)
                 .padding(.trailing, Space.s)
         } content: {
-            PanelSection("Address") {
+            VStack(alignment: .leading, spacing: Space.s) {
                 PanelField(label: "User and host", text: $text, placeholder: "user@host[:port]", mono: true,
                            keyboard: .URL, field: Field.address, focus: $focus, problem: problem,
-                           hint: "e.g. root@192.168.1.1, pi@raspberrypi.local:2222, admin@[fd00::1]. A pasted ssh -p 2222 user@host works too.",
+                           hint: address == nil ? "Enter user@host or paste an SSH command or link." : nil,
                            submit: .go) { go() }
                 if let address {
                     parsedSummary(address)
                 }
             }
             PanelSection("Connect with") {
-                ChoiceTiles(options: [
-                    .init(value: Carrier.ssh, title: "SSH", detail: "Works with any SSH server. Drops when the network changes.",
+                ConnectionChoice(options: [
+                    .init(value: Carrier.ssh, title: "SSH", detail: "Standard SSH. Reconnect if your network changes.",
                           symbol: "point.3.connected.trianglepath.dotted"),
-                    .init(value: Carrier.mosh, title: "Mosh", detail: "Survives sleep and network changes. Needs mosh on the server.",
+                    .init(value: Carrier.mosh, title: "Mosh", detail: "Roam between networks. Requires mosh-server.",
                           symbol: "antenna.radiowaves.left.and.right"),
                 ], selection: $carrier)
             }
             PanelSection("Sign in with") {
-                ChoiceTiles(options: [
-                    .init(value: false, title: "Password", detail: "Asked for when connecting. Not saved.",
+                ConnectionChoice(options: [
+                    .init(value: false, title: "Password", detail: "Enter a password when connecting. It won’t be saved.",
                           symbol: "ellipsis.rectangle"),
-                    .init(value: true, title: "Key", detail: keys.isEmpty ? "Import one in Keys first." : "A key from Keys.",
+                    .init(value: true, title: "Key", detail: keys.isEmpty ? "Import a private key to connect." : "Choose a private key.",
                           symbol: "key.horizontal"),
                 ], selection: $usesKey)
                 if usesKey {
-                    KeyPicker(keys: keys, keyID: $keyID, problem: triedConnect && keyID == nil)
+                    if !keys.isEmpty {
+                        KeyPicker(keys: keys, keyID: $keyID, problem: triedConnect && keyID == nil)
+                    }
+                    Button { focus = nil; importingKey = true } label: {
+                        Label("Import a private key", systemImage: "square.and.arrow.down")
+                    }
+                    .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
                 }
             }
-            SectionNote("Nothing is saved. If the session works, the hosts list offers to save it.", symbol: "info.circle")
+            SectionNote("You can save this host after you connect.", symbol: "info.circle")
         }
+        .sheet(isPresented: $importingKey) {
+            KeyImportView(initialText: "") { imported in
+                keys.append(imported)
+                keyID = imported.id
+            }
+            .environment(\.palette, p)
+            .presentationBackground(p.canvas.color)
+        }
+        .onChange(of: text) { _, value in
+            // A pasted URI can include a password. Keep only the connection fields.
+            if value.lowercased().hasPrefix("ssh://"), value.contains("@") {
+                text = QuickConnectAddress.normalized(value)
+            }
+        }
+        .onChange(of: usesKey) { _, _ in focus = nil }
         .task {
             guard !loaded else { return }
             loaded = true
             text = initialText
             keys = (try? await CredentialStore.shared.listKeys()) ?? []
             try? await Task.sleep(nanoseconds: 350_000_000)
-            focus = .address
+            if !usesKey && !importingKey { focus = .address }
         }
     }
 
     /// What will be used, in words: so a typo shows before connecting.
     private func parsedSummary(_ address: QuickConnectAddress) -> some View {
-        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.xs))
-                                                  : AnyLayout(HStackLayout(spacing: Space.s))
-        return layout {
-            summaryChip("user", address.username)
-            summaryChip("host", address.hostname)
-            summaryChip("port", String(address.port))
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.s) {
+                summaryChip("user", address.username)
+                summaryChip("host", address.hostname)
+                summaryChip("port", String(address.port))
+            }.fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: Space.xs) {
+                summaryChip("user", address.username)
+                summaryChip("host", address.hostname)
+                summaryChip("port", String(address.port))
+            }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("User \(address.username), host \(address.hostname), port \(address.port)")
@@ -230,7 +265,7 @@ struct QuickConnectView: View {
     private func summaryChip(_ label: String, _ value: String) -> some View {
         HStack(spacing: 5) {
             Text(label).foregroundStyle(p.textSecondary.color)
-            Text(value).foregroundStyle(p.text.color).lineLimit(1).truncationMode(.middle)
+            Text(value).foregroundStyle(p.text.color).fixedSize(horizontal: false, vertical: true)
         }
         .font(Typeface.mono(12, .medium, relativeTo: .caption))
         .padding(.horizontal, Space.s)

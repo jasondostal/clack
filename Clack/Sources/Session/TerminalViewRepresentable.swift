@@ -91,6 +91,10 @@ final class TerminalHost {
         options.cols = 1
         options.rows = 1
         options.scrollback = 10_000
+        #if DEBUG
+        // XCTest waits for the repeating cursor animation before every tap.
+        if UserDefaults.standard.bool(forKey: "debugSteadyCursor") { options.cursorStyle = .steadyBlock }
+        #endif
         options.termName = "xterm-256color"
         // Colours 16-255 stay the standard xterm cube and grey ramp (programs pick
         // those by number); only the 16 ANSI colours follow the theme.

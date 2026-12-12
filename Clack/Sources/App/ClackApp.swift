@@ -111,7 +111,7 @@ struct RootView: View {
         }
         // A quick-connect session that worked, left or ended: offer to save the host.
         sessions.onLeft = { controller in
-            if case .quick(let host) = controller.target { saveOffer = host }
+            if case .quick(let host) = controller.target, hosts.host(id: host.id) == nil { saveOffer = host }
         }
     }
 

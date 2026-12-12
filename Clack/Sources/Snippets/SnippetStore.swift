@@ -50,28 +50,44 @@ final class SnippetStore: ObservableObject {
         return snippets.first { $0.title.lowercased() == needle }
     }
 
+    private func transaction(_ change: () throws -> Void) throws {
+        let before = (snippets, meta, tombstones)
+        do {
+            try change()
+        } catch {
+            (snippets, meta, tombstones) = before
+            throw error
+        }
+    }
+
     /// Inserts (at the end) or replaces (by id), then saves.
     func save(_ snippet: Snippet) throws {
-        if let index = snippets.firstIndex(where: { $0.id == snippet.id }) {
-            snippets[index] = snippet
-        } else {
-            snippets.append(snippet)
+        try transaction {
+            if let index = snippets.firstIndex(where: { $0.id == snippet.id }) {
+                snippets[index] = snippet
+            } else {
+                snippets.append(snippet)
+            }
+            try commit(edited: [snippet.id])
         }
-        try commit(edited: [snippet.id])
     }
 
     func delete(id: UUID) throws {
-        guard snippets.contains(where: { $0.id == id }) else { return }
-        snippets.removeAll { $0.id == id }
-        meta[id] = nil
-        tombstones[id] = clock.tick()
-        try commit(edited: [], also: [id])
+        try transaction {
+            guard snippets.contains(where: { $0.id == id }) else { return }
+            snippets.removeAll { $0.id == id }
+            meta[id] = nil
+            tombstones[id] = clock.tick()
+            try commit(edited: [], also: [id])
+        }
     }
 
     func move(fromOffsets source: IndexSet, toOffset destination: Int) throws {
-        for index in source where snippets.indices.contains(index) { meta[snippets[index].id]?.rank = .nan }
-        snippets.move(fromOffsets: source, toOffset: destination)
-        try commit(edited: [])
+        try transaction {
+            for index in source where snippets.indices.contains(index) { meta[snippets[index].id]?.rank = .nan }
+            snippets.move(fromOffsets: source, toOffset: destination)
+            try commit(edited: [])
+        }
     }
 
     private func commit(edited: Set<UUID>, also: Set<UUID> = []) throws {

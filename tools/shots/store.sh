@@ -43,17 +43,17 @@ OPEN3=(-debugSampleHosts YES -debugDemoHosts YES -debugOpenSessions 'build box,n
 # 1. A session: ls -la in the demo, keyboard up with the keycap row.
 shot 01-terminal a -demo YES -debugType 'clear\nls -la\n'
 # 2. Predictive echo: typing shows (underlined) before the slow server answers; the bolt is filled.
-shot 02-predictive-echo a -demo YES -demoEchoDelay 30 -demoPredictFlagged YES -debugType 'echo predicted text'
+SETTLE=7 shot 02-predictive-echo a -demo YES -demoEchoDelay 30 -demoPredictFlagged YES -debugType 'echo predicted text'
 # 3. Several sessions: the hosts screen with the open-sessions strip, previews and OPEN pills.
 SETTLE=8 shot 03-sessions a "${OPEN3[@]}" -debugShowSession hosts
 # 4. The session menu: switch, Find, Files, New session, End session.
-SETTLE=7 shot 04-session-menu a "${OPEN3[@]}" -debugShowSession 'build box' -debugSessionMenu YES
+SETTLE=10 shot 04-session-menu a "${OPEN3[@]}" -debugShowSession 'build box' -debugSessionMenu YES
 # 5. Find in the scrollback: match count, every match highlighted.
 SETTLE=10 shot 05-find a -demo YES -debugType 'scrollback 3000\n' -debugFind error -debugFindStep 25
 # 6. Files: the SFTP browser on the demo tree.
 shot 06-files a -debugFiles YES
 # 7. Snippets: the picker over a session.
-shot 07-snippets a -demo YES -debugType 'clear\nls\n' -debugSnippetPicker YES
+SETTLE=10 shot 07-snippets a -demo YES -debugType 'clear\nls\n' -debugSnippetPicker YES
 # 8. A new server's key to check before trusting it.
 shot 08-host-key a -demo YES -demoHostKey new
 # 9. Keys: the keys panel (placeholder keys; two hosts use the first).

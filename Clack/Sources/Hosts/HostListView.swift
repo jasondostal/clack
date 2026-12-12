@@ -23,7 +23,7 @@ struct HostListView: View {
     @State private var pendingSession: SessionTarget?
     /// The last import, offered for undoing until dismissed.
     @State private var lastImport: HostImportReceipt?
-    /// The search field's text (shown once there are more than a handful of hosts).
+    /// Text entered in host search.
     @State private var query = ""
     /// Search is open: its field takes Quick connect's place, and the cards above the
     /// hosts (open sessions, offers) step aside until it closes.
@@ -158,6 +158,8 @@ struct HostListView: View {
         HStack(alignment: .center, spacing: Space.xs) {
             Text("Hosts")
                 .font(.largeTitle.weight(.bold))
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                .lineLimit(1).minimumScaleFactor(0.8)
                 .foregroundStyle(p.text.color)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: Space.s)
@@ -172,6 +174,9 @@ struct HostListView: View {
                     .buttonStyle(IconButtonStyle())
                     .accessibilityLabel("Search hosts")
             }
+            Button { panel = .settings } label: { Image(systemName: "gearshape") }
+                .buttonStyle(IconButtonStyle())
+                .accessibilityLabel("Settings")
             Menu {
                 Button { panel = .quickConnect(prefill: "") } label: { Label("Quick connect", systemImage: "bolt") }
                 Button { panel = .importConfig("") } label: {
@@ -183,7 +188,6 @@ struct HostListView: View {
                 Button { panel = .keys } label: { Label("Keys", systemImage: "key") }
                 Button { panel = .knownHosts } label: { Label("Known hosts", systemImage: "checkmark.shield") }
                 Button { panel = .snippets } label: { Label("Snippets", systemImage: SnippetsKey.symbol) }
-                Button { panel = .settings } label: { Label("Settings", systemImage: "gearshape") }
                 if hosts.hosts.count > 1 {
                     Divider()
                     Button {
@@ -198,7 +202,7 @@ struct HostListView: View {
             }
             .buttonStyle(IconButtonStyle())
             .accessibilityLabel("More")
-            .accessibilityHint("Quick connect, import from SSH config, demo session, keys, known hosts, snippets, settings and reordering")
+            .accessibilityHint("Quick connect, import from SSH config, demo session, keys, known hosts, snippets and reordering")
             Button { panel = .newHost } label: { Image(systemName: "plus") }
                 .buttonStyle(IconButtonStyle(prominent: true))
                 .accessibilityLabel("Add host")
@@ -223,17 +227,19 @@ struct HostListView: View {
                 Spacer(minLength: Space.s)
                 if !typeSize.isAccessibilitySize {
                     Text("user@host")
-                        .font(Typeface.mono(14, relativeTo: .subheadline))
-                        .foregroundStyle(p.textTertiary.color)
+                        .font(Typeface.mono(13, relativeTo: .subheadline))
+                        .foregroundStyle(p.textSecondary.color)
                         .lineLimit(1)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.bold)).foregroundStyle(p.accent.color)
                 }
             }
             .padding(.vertical, Space.s)
             .padding(.horizontal, Space.m)
             .frame(minHeight: 48)
-            .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(p.surface.color))
-            .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
-                .strokeBorder(p.stroke.color, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+            .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(p.accent.color.opacity(0.11)))
+            .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+                .strokeBorder(p.accent.color.opacity(0.22), lineWidth: 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(PressDimStyle())
@@ -285,7 +291,10 @@ struct HostListView: View {
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, 0)
         .environment(\.editMode, .constant(reordering ? .active : .inactive))
-        .onChange(of: hosts.hosts.count) { _, count in if count < 2 { reordering = false } }
+        .onChange(of: hosts.hosts.count) { _, count in
+            if count < 2 { reordering = false }
+            if count == 0 { closeSearch() }
+        }
         #if DEBUG
         .task {
             if LaunchOptions.reorder { reordering = true }
@@ -307,7 +316,7 @@ struct HostListView: View {
 
     private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
-    /// The header's search key: once there are more than a handful of hosts.
+    /// Make search available as soon as there is a choice of hosts.
     private var offersSearch: Bool {
         !reordering && hosts.hosts.count > HostFilter.searchThreshold
     }
@@ -670,6 +679,7 @@ struct HostListView: View {
             try hosts.delete(id: host.id)
         } catch {
             errorMessage = error.localizedDescription
+            return
         }
         activity.forget(host.id)
         Task { try? await CredentialStore.shared.deletePassword(hostID: host.id) }
@@ -793,16 +803,32 @@ struct HostCard: View {
             .accessibilityLabel(accessibilityText)
             .accessibilityHint(openSession == nil ? "Connects" : "Returns to its open session")
             .accessibilityAddTraits(.isButton)
-            .accessibilityAction(named: "New session") { newSession?() }
-            .accessibilityAction(named: "End session") { endSession?() }
-            .accessibilityAction(named: "Edit", edit)
-            .accessibilityAction(named: "Files") { files?() }
-            .accessibilityAction(named: "Duplicate", duplicate)
-            .accessibilityAction(named: "Delete", delete)
+            .accessibilityActions {
+                if let newSession { Button("New session", action: newSession) }
+                if let endSession { Button(openSession?.isLive == false ? "Close session" : "End session", action: endSession) }
+                Button("Edit", action: edit)
+                if let files { Button("Files", action: files) }
+                Button("Duplicate", action: duplicate)
+                Button("Delete", action: delete)
+            }
+            .overlay(alignment: .topTrailing) {
+                if !reordering {
+                    Menu { menuItems(includeConnect: false) } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(p.textSecondary.color)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("More for \(title)")
+                    .padding(.trailing, Space.xs)
+                }
+            }
     }
 
     private var accessibilityText: String {
-        var parts = [title, "over " + host.carrier.rawValue, endpoint]
+        var parts = [title, "over " + host.carrier.rawValue, endpoint, authLabel]
         if let openSession { parts.append("session open, " + openSession.status.lowercased()) }
         if let jumpNote { parts.append(jumpNote) }
         if let command = host.startupCommand { parts.append("runs " + command) }
@@ -859,40 +885,28 @@ struct HostCard: View {
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+            let titleLayout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.xs))
+                : AnyLayout(HStackLayout(spacing: Space.s))
+            titleLayout {
                 Text(title)
-                    .font(.title3.weight(.semibold))
+                    .font(.headline)
                     .foregroundStyle(p.text.color)
-                    .lineLimit(2)
-                CarrierBadge(host.carrier)
-                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
-                if let openSession {
-                    OpenSessionPill(summary: openSession)
-                        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
-                }
-                Spacer(minLength: Space.s)
-                if !reordering {
-                    // 44 x 44 to touch; it overhangs the row so the card doesn't grow.
-                    Menu { menuItems(includeConnect: false) } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(p.textSecondary.color)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("More for \(title)")
-                    .padding(.vertical, -6)
-                    .padding(.trailing, -Space.m)
-                }
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                    .truncationMode(.middle)
+                HStack(spacing: Space.xs) {
+                    CarrierBadge(host.carrier)
+                    if let openSession { OpenSessionPill(summary: openSession) }
+                }.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             }
+            .padding(.trailing, reordering ? 0 : 40)
+            .frame(maxWidth: .infinity, alignment: .leading)
             Text(endpoint)
                 .font(Typeface.mono(14, relativeTo: .subheadline))
                 .foregroundStyle(p.textSecondary.color)
                 .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                 .truncationMode(.middle)
-                .padding(.top, Space.xxs)
+                .padding(.top, Space.xs)
             if let jumpNote {
                 Label(jumpNote, systemImage: "arrow.triangle.turn.up.right.diamond")
                     .labelStyle(TightLabelStyle())
@@ -915,17 +929,13 @@ struct HostCard: View {
                 .background(RoundedRectangle(cornerRadius: Radius.badge + 2, style: .continuous).fill(p.canvas.color.opacity(0.6)))
                 .padding(.top, Space.s)
             }
-            Rectangle()
-                .fill(p.stroke.color.opacity(0.7))
-                .frame(height: 1)
-                .padding(.top, Space.m)
             footerLayout {
                 Label(LastConnectedText.describe(lastConnected), systemImage: "clock")
                 if !typeSize.isAccessibilitySize { Spacer(minLength: Space.s) }
                 Label(authLabel, systemImage: authSymbol)
             }
-            .font(.footnote)
-            .foregroundStyle(p.textTertiary.color)
+            .font(.caption)
+            .foregroundStyle(p.textSecondary.color)
             .labelStyle(TightLabelStyle())
             .padding(.top, Space.s)
         }
@@ -976,7 +986,7 @@ struct EmptyHostsView: View {
                     .font(.title2.weight(.bold))
                     .foregroundStyle(p.text.color)
                     .multilineTextAlignment(.center)
-                Text("Save a server once, then one tap gets you to its prompt. SSH or mosh, with a password or a key.")
+                Text("Save an SSH or mosh connection here, or try the terminal without a server.")
                     .font(.body)
                     .foregroundStyle(p.textSecondary.color)
                     .multilineTextAlignment(.center)
@@ -1000,7 +1010,10 @@ struct EmptyHostsView: View {
                     Button(action: importConfig) {
                         Label("Import from SSH config", systemImage: "square.and.arrow.down.on.square").frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+                    .buttonStyle(.plain)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(p.textSecondary.color)
+                    .frame(minHeight: 44)
                     .accessibilityHint("Turns the hosts in an SSH config file into saved hosts")
                 }
             }

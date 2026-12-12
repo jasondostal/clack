@@ -77,6 +77,21 @@ final class FileBrowserModelTests: XCTestCase {
         XCTAssertFalse(browser.isFolder(browser.visibleEntries[4]), "a dangling link is not a folder")
     }
 
+    func testFolderSearchFollowsNavigationAndHiddenPreference() async {
+        let browser = model(tree())
+        await browser.start()
+        browser.query = " FILE "
+        XCTAssertEqual(browser.visibleEntries.map(\.name), ["file2.txt", "file10.txt"])
+        browser.showHidden = true
+        XCTAssertTrue(browser.visibleEntries.contains { $0.name == ".profile" })
+        await browser.refresh()
+        await browser.navigate(to: "/home/u/locked")
+        XCTAssertEqual(browser.query, " FILE ")
+        await browser.navigate(to: "/home/u/alpha")
+        XCTAssertEqual(browser.query, "")
+        XCTAssertEqual(browser.visibleEntries.count, 2)
+    }
+
     func testHiddenToggle() async {
         let browser = model(tree())
         await browser.start()
@@ -292,6 +307,34 @@ final class FileBrowserModelTests: XCTestCase {
         XCTAssertNil(fs.node("/home/u/closing.bin"), "cleaned up before the connection closed")
         XCTAssertTrue(fs.isClosed)
         XCTAssertEqual(browser.transfers.first?.state, .cancelled)
+    }
+
+    func testReplacementFailureCancellationAndSuccess() async throws {
+        let fs = tree()
+        let browser = model(fs)
+        await browser.start()
+        let file = try localFile("replacement", name: "file2.txt")
+        let original = fs.node("/home/u/file2.txt")
+        XCTAssertEqual(browser.upload([file, file]), [])
+        for op in [DemoFileSystem.Operation.upload, .rename] {
+            fs.failNext(op, with: .permissionDenied(path: nil, message: "Denied"))
+            browser.upload([file], replacing: ["file2.txt"])
+            try await waitFor("failed replacement") { browser.activeTransfers.isEmpty }
+            XCTAssertEqual(fs.node("/home/u/file2.txt"), original)
+        }
+        fs.chunkDelay = 0.2
+        browser.upload([file], replacing: ["file2.txt"])
+        try await waitFor("partial") { (browser.transfers.last?.completed ?? 0) > 0 }
+        browser.cancelAllTransfers()
+        try await waitFor("cancelled") { browser.activeTransfers.isEmpty }
+        XCTAssertEqual(fs.node("/home/u/file2.txt"), original)
+        fs.chunkDelay = 0
+        browser.upload([file], replacing: ["file2.txt"])
+        try await waitFor("published") { browser.transfers.last?.state == .done }
+        XCTAssertEqual(fs.node("/home/u/file2.txt")?.content, Data("replacement".utf8))
+        XCTAssertEqual(fs.node("/home/u/file2.txt")?.permissions, original?.permissions)
+        let listed = try await fs.list("/home/u")
+        XCTAssertFalse(listed.contains { $0.name.hasPrefix(".clack-") })
     }
 
     func testAFailedUploadSaysWhy() async throws {

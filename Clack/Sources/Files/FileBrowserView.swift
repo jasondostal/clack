@@ -39,6 +39,7 @@ private struct FileBrowserContent: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var confirmation: ConfirmationRequest?
     @State private var naming: NamingRequest?
+    @FocusState private var searching: Bool
     @State private var importing = false
     @State private var started = false
 
@@ -56,6 +57,30 @@ private struct FileBrowserContent: View {
                 }
             }
             pathBar
+            if model.phase == .ready && model.path != nil {
+                HStack(spacing: Space.s) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(p.textSecondary.color)
+                    TextField("Search this folder", text: $model.query,
+                              prompt: Text("Search this folder").foregroundStyle(p.textTertiary.color))
+                        .accessibilityLabel("Search this folder")
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($searching)
+                        .submitLabel(.search)
+                    if !model.query.isEmpty {
+                        Button { model.query = "" } label: {
+                            Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+                        }.accessibilityLabel("Clear search")
+                    }
+                }
+                .foregroundStyle(p.text.color)
+                .padding(.leading, Space.m)
+                .frame(minHeight: 44)
+                .background(p.raised.color, in: RoundedRectangle(cornerRadius: Radius.control))
+                .padding(.horizontal, Space.gutter)
+                .padding(.vertical, Space.xs)
+                .onChange(of: model.path) { _, _ in searching = false }
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.l) {
                     if let notice = model.notice { NoticeCard(notice: notice) { model.notice = nil } }
@@ -68,6 +93,8 @@ private struct FileBrowserContent: View {
                 .frame(maxWidth: .infinity)
                 .animation(Motion.animation(reduceMotion: reduceMotion), value: model.notice?.id)
             }
+            .id(model.path)
+            .scrollDismissesKeyboard(.interactively)
             .refreshable { await model.refresh() }
             .scrollBounceBehavior(.basedOnSize)
         }
@@ -158,10 +185,13 @@ private struct FileBrowserContent: View {
         } else if visible.isEmpty {
             if model.isLoading {
                 ProgressView().tint(p.accent.color).frame(maxWidth: .infinity).padding(.vertical, Space.xxl)
+            } else if !model.query.isEmpty {
+                EmptyCard(symbol: "magnifyingglass", title: "No matches in this folder",
+                          message: "Try part of a filename or clear the search.")
             } else {
                 EmptyCard(symbol: "folder", title: "This folder is empty",
                           message: model.hiddenCount > 0
-                              ? "\(model.hiddenCount) hidden item\(model.hiddenCount == 1 ? "" : "s"). Show them from the menu."
+                              ? "\(model.hiddenCount) hidden item\(model.hiddenCount == 1 ? "" : "s"). Tap below to show them."
                               : "Upload files here with the arrow, or make a folder from the menu.")
             }
         } else {
@@ -182,7 +212,7 @@ private struct FileBrowserContent: View {
                 }
             }
         }
-        if model.hiddenCount > 0, model.path != nil, !visible.isEmpty {
+        if model.hiddenCount > 0, model.path != nil {
             Button { model.showHidden.toggle() } label: {
                 Label(model.showHidden ? "Hide \(model.hiddenCount) hidden item\(model.hiddenCount == 1 ? "" : "s")"
                                        : "Show \(model.hiddenCount) hidden item\(model.hiddenCount == 1 ? "" : "s")",
@@ -258,7 +288,7 @@ private struct FileBrowserContent: View {
             detailCaption: conflicts.count == 1 ? "Replaced" : "Replaced files",
             detail: conflicts, detailLineLimit: 1,
             confirmTitle: "Replace", confirmSymbol: "arrow.up.doc",
-            confirm: { model.upload(urls) })
+            confirm: { model.upload(urls, replacing: Set(conflicts)) })
     }
 
     #if DEBUG
@@ -391,21 +421,9 @@ private struct FileRow: View {
                     }
                 }
                 Spacer(minLength: 0)
-                // 44 x 44 to touch, overhanging the row's padding (as on host cards).
-                Menu { menuItems } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(p.textSecondary.color)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .padding(.vertical, -6)
-                .accessibilityLabel("More for \(entry.name)")
             }
             .padding(.leading, Space.l)
-            .padding(.trailing, Space.xs)
+            .padding(.trailing, 48)
             .padding(.vertical, Space.s)
             .frame(minHeight: 58)
             .contentShape(Rectangle())
@@ -416,10 +434,26 @@ private struct FileRow: View {
         .accessibilityLabel(entry.name + (isFolder ? ", folder" : "") + (detail.isEmpty ? "" : ", " + detail))
         .accessibilityHint(isFolder ? "Opens the folder" : "Downloads and previews the file")
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction(named: "Save to Files") { if !isFolder { download(.save) } }
-        .accessibilityAction(named: "Share") { if !isFolder { download(.share) } }
-        .accessibilityAction(named: "Rename", rename)
-        .accessibilityAction(named: "Delete", delete)
+        .accessibilityActions {
+            if !isFolder {
+                Button("Save to Files") { download(.save) }
+                Button("Share") { download(.share) }
+            }
+            Button("Rename", action: rename)
+            Button("Delete", action: delete)
+        }
+        .overlay(alignment: .trailing) {
+            Menu { menuItems } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(p.textSecondary.color)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.trailing, Space.xs)
+            .accessibilityLabel("More for \(entry.name)")
+        }
     }
 
     @ViewBuilder private var menuItems: some View {

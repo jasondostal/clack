@@ -336,49 +336,46 @@ final class SSHAgentTests: XCTestCase {
         }
     }
 
-    private func pipeline(_ responder: SSHAgentResponder) throws -> (EmbeddedChannel, Outbound) {
+    private func pipeline(_ responder: SSHAgentResponder) async throws -> (NIOAsyncTestingChannel, Outbound) {
         let outbound = Outbound()
-        let channel = EmbeddedChannel()
-        try channel.pipeline.syncOperations.addHandler(outbound)
-        try channel.pipeline.syncOperations.addHandler(SSHAgentChannelHandler(responder: responder))
-        try channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 1)).wait()  // active, as a child channel is
+        let channel = await NIOAsyncTestingChannel(handlers: [outbound, SSHAgentChannelHandler(responder: responder)])
+        let address = try SocketAddress(ipAddress: "127.0.0.1", port: 1)
+        try await channel.connect(to: address).get()
         XCTAssertTrue(channel.isActive)
         return (channel, outbound)
     }
 
-    private func send(_ bytes: [UInt8], to channel: EmbeddedChannel) throws {
-        try channel.writeInbound(SSHChannelData(type: .channel, data: .byteBuffer(ByteBuffer(bytes: bytes))))
+    private func send(_ bytes: [UInt8], to channel: NIOAsyncTestingChannel) async throws {
+        try await channel.writeInbound(SSHChannelData(type: .channel, data: .byteBuffer(ByteBuffer(bytes: bytes))))
     }
 
-    private func waitFor(_ count: Int, _ outbound: Outbound, on channel: EmbeddedChannel) async throws {
+    private func waitFor(_ count: Int, _ outbound: Outbound) async throws {
         for _ in 0..<200 where outbound.bytes.values.count < count {
             try await Task.sleep(nanoseconds: 10_000_000)
-            channel.embeddedEventLoop.run()
         }
     }
 
     /// Two requests in one write are answered in order, each as a framed reply.
     func testChannelAnswersPipelinedRequestsInOrder() async throws {
         let identity = SSHAgentIdentity(key: Self.ed25519, comment: "ed")
-        let (channel, outbound) = try pipeline(forwarding([identity]))
-        try send(SSHAgentProtocol.frame([11]) + SSHAgentProtocol.frame([19]), to: channel)
+        let (channel, outbound) = try await pipeline(forwarding([identity]))
+        try await send(SSHAgentProtocol.frame([11]) + SSHAgentProtocol.frame([19]), to: channel)
         let identities = SSHAgentProtocol.frame(SSHAgentProtocol.identitiesAnswer([(identity.publicKeyBlob, "ed")]))
         let expected = identities + SSHAgentProtocol.frame([5])
-        try await waitFor(expected.count, outbound, on: channel)
+        try await waitFor(expected.count, outbound)
         XCTAssertEqual(outbound.bytes.values, expected)
         XCTAssertTrue(channel.isActive)
-        _ = try? channel.finish()
+        _ = try? await channel.finish()
     }
 
     /// Malformed input closes this agent channel (and only it).
     func testChannelClosesOnMalformedOrOversizedInput() async throws {
         let identity = SSHAgentIdentity(key: Self.ed25519, comment: "ed")
         for bad in [SSHAgentProtocol.frame([13, 0, 0]), uint32(1 << 20), uint32(0)] {
-            let (channel, outbound) = try pipeline(forwarding([identity]))
-            try send(bad, to: channel)
+            let (channel, outbound) = try await pipeline(forwarding([identity]))
+            try await send(bad, to: channel)
             for _ in 0..<100 where channel.isActive {
                 try await Task.sleep(nanoseconds: 10_000_000)
-                channel.embeddedEventLoop.run()
             }
             XCTAssertFalse(channel.isActive, "\(bad)")
             XCTAssertTrue(outbound.bytes.values.isEmpty, "no reply to \(bad)")

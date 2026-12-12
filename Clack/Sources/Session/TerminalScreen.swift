@@ -26,8 +26,7 @@ struct TerminalScreen: View {
     var othersNeedingAttention = 0
     /// The session chip (left of the bar): opens the session menu.
     var onMenu: () -> Void = {}
-    /// Back to the hosts screen, the session still running (the landscape bar's key;
-    /// in portrait it is in the session menu).
+    /// Return to Hosts without ending the session.
     var onHosts: (() -> Void)? = nil
     /// Opens Files for this session, given the terminal's working directory (OSC 7).
     /// nil: no Files key.
@@ -40,6 +39,7 @@ struct TerminalScreen: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.palette) private var p
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @StateObject private var snippetPicker = SnippetPicker()
     /// Paste or link waiting for an answer.
     @State private var confirmation: ConfirmationRequest?
@@ -58,17 +58,8 @@ struct TerminalScreen: View {
 
     var body: some View {
         GeometryReader { geometry in
-            // Portrait on a notch / Dynamic Island phone: the top inset is a band the
-            // terminal can't use, so the bar goes there, either side of the island,
-            // instead of adding a second band below it.
-            let topInset = geometry.safeAreaInsets.top
-            let inEars = topInset >= 44
             VStack(spacing: 0) {
-                if inEars {
-                    earBar(height: topInset, width: geometry.size.width)
-                } else {
-                    bar
-                }
+                bar(width: geometry.size.width, compact: geometry.size.height < 360 && geometry.size.width > 520)
                 TerminalViewRepresentable(host: terminal, wantsKeyboard: wantsKeyboard, hideKeyInRow: hideKeyInRow)
                     .padding(.horizontal, 3)
                     .overlay(alignment: .top) { linkBanner }
@@ -79,10 +70,9 @@ struct TerminalScreen: View {
                 // Find (Find/FindBar.swift): where the key row was, while open.
                 FindBarSlot(find: terminal.find, isMosh: carrierLabel == "mosh")
             }
-            .ignoresSafeArea(.container, edges: inEars ? .top : [])
         }
         .background(p.terminal.background.color.ignoresSafeArea())
-        .statusBarHidden(true)
+        .statusBarHidden(verticalSizeClass == .compact)
         .persistentSystemOverlays(.hidden)
         .animation(Motion.animation(reduceMotion: reduceMotion), value: session.state)
         .confirmationPanel($confirmation)
@@ -105,7 +95,7 @@ struct TerminalScreen: View {
     private func pasteConfirmation(_ text: String) -> ConfirmationRequest {
         let bracketed = controls.bracketedPaste
         return ConfirmationRequest(
-            title: "Paste \(PasteGuard.lines(text).count) lines?",
+            title: "Paste " + (PasteGuard.lines(text).count == 1 ? "one line with Return?" : "\(PasteGuard.lines(text).count) lines?"),
             message: bracketed
                 ? "The program asked for bracketed paste, so a shell holds it as one edit until you press return."
                 : "Each line can run as a command the moment it arrives. Check it first.",
@@ -194,14 +184,14 @@ struct TerminalScreen: View {
         return label
     }
 
-    /// Back to the hosts screen; the session keeps running (landscape bar).
+    /// The session keeps running while browsing hosts.
     @ViewBuilder private var hostsButton: some View {
         if let onHosts {
             Button(action: onHosts) {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(p.textSecondary.color)
-                    .frame(width: 36, height: 40)
+                    .frame(width: 40, height: 40)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Hosts")
@@ -233,14 +223,6 @@ struct TerminalScreen: View {
     /// Opens the snippets panel (Snippets/SnippetPicker.swift).
     private func snippetsKey(width: CGFloat = 40) -> some View {
         SnippetsKey(picker: snippetPicker, visible: session.state == .running, width: width)
-    }
-
-    /// The width each key in the right ear gets: 40 pt, less when they wouldn't fit.
-    private func earKeyWidth(earWidth: CGFloat) -> CGFloat {
-        let count = (session.state == .running ? 2 : 0) + (!hideKeyInRow && wantsKeyboard ? 1 : 0)
-            + (session.offersPredictions ? 1 : 0)
-        guard count > 0 else { return 40 }
-        return min(40, ((earWidth - Space.xs) / CGFloat(count)).rounded(.down))
     }
 
     /// Shows or hides the keyboard (when the key row has no hide key).
@@ -303,64 +285,26 @@ struct TerminalScreen: View {
         }
     }
 
-    /// Landscape (and phones without a notch): one slim row above the terminal. Room for
-    /// the hosts key, the carrier and Files beside the chip.
-    private var bar: some View {
-        HStack(spacing: Space.s) {
+    /// Keep the tools clear of the camera cutout. The session menu also offers
+    /// Files on very narrow screens where the host name needs that space.
+    private func bar(width: CGFloat, compact: Bool) -> some View {
+        HStack(spacing: 0) {
             hostsButton
             sessionChip
-                .layoutPriority(1)
-            carrierBadge
-            filesButton
-            Spacer(minLength: 0)
+            if width > 500 { carrierBadge.padding(.leading, Space.s) }
+            Spacer(minLength: Space.xs)
+            if width >= 370 || !session.offersPredictions { filesButton }
             snippetsKey()
             pasteButton()
             keyboardButton()
             predictionMenu()
         }
-        .padding(.horizontal, 4)
-        .frame(height: 32)
+        .padding(.trailing, Space.xs)
+        .frame(height: compact ? 40 : 44)
         .contentShape(Rectangle())
         .simultaneousGesture(barSwipe)
-        // The bar has a fixed height (and in portrait, the space beside the island).
         .dynamicTypeSize(...DynamicTypeSize.large)
         .background(p.terminal.background.color.ignoresSafeArea(edges: [.top, .horizontal]))
-    }
-
-    /// Portrait with a notch / island: the session chip left of the island (its name
-    /// truncating to fit), the keys right of it. Hosts, Files, another session and End
-    /// are in the menu the chip opens.
-    private func earBar(height: CGFloat, width: CGFloat) -> some View {
-        // The island (or notch) is about 126 pt wide, centred; keep 10 pt clear of it.
-        let earWidth = max(60, (width - 126) / 2 - 10)
-        // The screen's corner radius eats into the ears near the edge.
-        let edge: CGFloat = 14
-        let key = earKeyWidth(earWidth: earWidth - edge)
-        return HStack(spacing: 0) {
-            HStack(spacing: 0) {
-                sessionChip
-                Spacer(minLength: 0)
-            }
-            .frame(width: earWidth - edge, alignment: .leading)
-            Spacer(minLength: 0)
-            HStack(spacing: 0) {
-                Spacer(minLength: 0)
-                snippetsKey(width: key)
-                pasteButton(width: key)
-                keyboardButton(width: key)
-                predictionMenu(width: key)
-            }
-            .padding(.leading, Space.xs)
-            .frame(width: earWidth - edge, alignment: .leading)
-        }
-        .padding(.horizontal, edge)
-        // Centre on the island, which sits a little above the middle of the band.
-        .padding(.bottom, max(0, height - 60))
-        .frame(height: height)
-        .background(p.terminal.background.color)
-        .contentShape(Rectangle())
-        .simultaneousGesture(barSwipe)
-        .dynamicTypeSize(...DynamicTypeSize.large)
     }
 
     /// "No contact for 12 s" over the top of the terminal while the link is stalled.
