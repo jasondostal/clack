@@ -484,16 +484,29 @@ struct TerminalViewRepresentable: UIViewRepresentable {
         /// update, so a user who hid the keyboard isn't fought).
         func applyKeyboard(_ wanted: Bool) {
             guard wanted != keyboardWanted else { return }
+            // A menu, editor or question can temporarily disable input. A
+            // user reading a full screen with the keyboard hidden should
+            // still have that full screen when the panel goes away.
+            if !wanted, keyboardWanted == true {
+                keyboardWasUp = session.state != .running || controls.keyboardLent || view?.isFirstResponder == true
+            }
             keyboardWanted = wanted
+            guard !wanted || keyboardWasUp else { return }
             DispatchQueue.main.async { [weak self] in
-                guard let view = self?.view else { return }
+                guard let self, self.keyboardWanted == wanted, let view = self.view else { return }
                 if wanted { _ = view.becomeFirstResponder() } else { _ = view.resignFirstResponder() }
             }
         }
 
+        // Rex already answers terminal queries on the server. Suppress the
+        // emulator's synchronous replies, but keep keyboard and paste input.
+        private var feedingRex = false
+
         // TerminalOutputSink
         func feed(_ data: Data) {
             guard let view else { return }
+            feedingRex = session.rexPane != nil
+            defer { feedingRex = false }
             data.withUnsafeBytes { raw in
                 view.feed(byteArray: ArraySlice(raw.bindMemory(to: UInt8.self)))
             }
@@ -509,7 +522,7 @@ struct TerminalViewRepresentable: UIViewRepresentable {
 
         // TerminalViewDelegate
         func send(source: TerminalView, data: ArraySlice<UInt8>) {
-            session.userInput(Data(data))
+            if !feedingRex { session.userInput(Data(data)) }
         }
 
         func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {

@@ -65,6 +65,7 @@ struct RootView: View {
 
     var body: some View {
         HostListView(openSession: open, panel: $panel, saveOffer: $saveOffer)
+            .accessibilityHidden(sessions.visibleID != nil)
             .fullScreenCover(isPresented: Binding(get: { sessions.visibleID != nil },
                                                   set: { if !$0 { sessions.leave() } })) {
                 SessionDeckView(manager: sessions)
@@ -102,12 +103,22 @@ struct RootView: View {
 
     private func installSessionHooks() {
         let activity = self.activity
+        let saved = self.hosts
+        // A tab can outlive its saved login. Neither reconnecting nor
+        // switching tabs should update a deleted or repurposed profile.
+        func savedID(_ target: SessionTarget) -> UUID? {
+            guard let login = target.login, login.isSaved,
+                  let host = saved.host(id: login.host.id),
+                  target.canReturn(to: .host(host.openingWith(login.host.carrier))) else { return nil }
+            return host.id
+        }
         sessions.onRunning = { controller in
-            switch controller.target {
-            case .host(let host): activity.markConnected(host.id)
-            case .resumed(let record) where record.isSavedHost: activity.markConnected(record.host.id)
-            default: break
-            }
+            guard let id = savedID(controller.target) else { return }
+            activity.markConnected(id, rexPane: controller.isOnScreen ? controller.session.rexPane : nil)
+        }
+        sessions.onShowRexPane = { controller, pane in
+            guard let id = savedID(controller.target) else { return }
+            activity.markViewed(pane, on: id)
         }
         // A quick-connect session that worked, left or ended: offer to save the host.
         sessions.onLeft = { controller in

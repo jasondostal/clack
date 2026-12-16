@@ -150,6 +150,8 @@ public enum Carrier: String, Equatable, Sendable, Codable, CaseIterable {
     /// SSH logs in and starts mosh-server; the terminal then runs over mosh (UDP),
     /// which survives sleep and network changes. Needs mosh installed on the server.
     case mosh
+    /// Attach to a persistent Rex terminal through SSH.
+    case rex
 }
 
 public enum AuthMethod: Equatable, Sendable, Codable {

@@ -1,5 +1,11 @@
 # App Privacy ("nutrition label") and the privacy manifest
 
+## Changes in 1.2
+
+Clack opens the Rex control and terminal streams inside the user's SSH connection. The server the user selects supplies pane names, status reports, working directories and previews. Clack displays requests for input locally. It uses no push service for those reports.
+
+For a saved host, Clack can keep the last connection time and the two identifiers for the last Rex pane in a device-local activity file. The file is separate from host sync. It contains no pane names, terminal output, status reports, drafts or access tickets. Compose holds its unsent text in memory. The privacy manifest in build 6 matches the one in build 5.
+
 ## Answer in App Store Connect
 
 **Data Not Collected.** ("Do you or your third-party partners collect data from this

@@ -66,6 +66,23 @@ final class ResumeStorageTests: XCTestCase {
                          snapshot: Data([1, 2, 3]), cols: 80, rows: 24)
     }
 
+    func testSessionsParkedAtTheSameTimeKeepTheirTabOrder() throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let index = SuspendedSessionIndex(directory: dir)
+        let date = Date(timeIntervalSince1970: 2000)
+        var cards = (0..<8).map { _ in record(at: date) }
+        for i in cards.indices {
+            cards[i].order = i
+            cards[i].reason = .quit
+            cards[i].autoResume = false
+        }
+        let legacy = record(at: date)
+        let newer = record(at: date.addingTimeInterval(1))
+        for card in [legacy, newer] + cards.reversed() { try index.save(card) }
+        XCTAssertEqual(index.all().records, [newer] + cards + [legacy])
+    }
+
     func testIndexKeepsOneProtectedFilePerSessionOutOfBackups() throws {
         let dir = tempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }

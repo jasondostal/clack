@@ -457,12 +457,13 @@ protocol SessionSink: AnyObject {
 final class SessionHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = SSHChannelData
 
-    private let sink: SessionSink
+    // With no sink, pass stdout down the pipeline as ByteBuffer (non-PTY exec).
+    private let sink: SessionSink?
     /// Replies to want-reply channel requests arrive in order (RFC 4254 §5.4).
     private var pendingReplies: [EventLoopPromise<Bool>] = []
     private var closed = false
 
-    init(sink: SessionSink) {
+    init(sink: SessionSink?) {
         self.sink = sink
     }
 
@@ -491,9 +492,10 @@ final class SessionHandler: ChannelInboundHandler, @unchecked Sendable {
         guard case .byteBuffer(let buffer) = message.data else { return }
         switch message.type {
         case .channel:
-            sink.received(Data(buffer.readableBytesView), stderr: false)
+            if let sink { sink.received(Data(buffer.readableBytesView), stderr: false) }
+            else { context.fireChannelRead(NIOAny(buffer)) }
         case .stdErr:
-            sink.received(Data(buffer.readableBytesView), stderr: true)
+            sink?.received(Data(buffer.readableBytesView), stderr: true)
         default:
             break
         }
@@ -506,18 +508,19 @@ final class SessionHandler: ChannelInboundHandler, @unchecked Sendable {
         case is ChannelFailureEvent:
             if !pendingReplies.isEmpty { pendingReplies.removeFirst().succeed(false) }
         case let status as SSHChannelRequestEvent.ExitStatus:
-            sink.remoteEnded(exitStatus: status.exitStatus, exitSignal: nil)
+            sink?.remoteEnded(exitStatus: status.exitStatus, exitSignal: nil)
         case let signal as SSHChannelRequestEvent.ExitSignal:
-            sink.remoteEnded(exitStatus: nil, exitSignal: signal.signalName)
+            sink?.remoteEnded(exitStatus: nil, exitSignal: signal.signalName)
         case ChannelEvent.inputClosed:
-            sink.remoteEnded(exitStatus: nil, exitSignal: nil)
+            if sink == nil { context.close(promise: nil) }
+            sink?.remoteEnded(exitStatus: nil, exitSignal: nil)
         default:
             context.fireUserInboundEventTriggered(event)
         }
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
-        sink.channelFailed(error)
+        sink?.channelFailed(error)
         context.close(promise: nil)
     }
 
@@ -536,7 +539,7 @@ final class SessionHandler: ChannelInboundHandler, @unchecked Sendable {
         pending.forEach { $0.fail(ChannelError.ioOnClosedChannel) }
         guard !closed else { return }
         closed = true
-        sink.channelClosed()
+        sink?.channelClosed()
     }
 }
 

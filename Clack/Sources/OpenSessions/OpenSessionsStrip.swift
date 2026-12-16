@@ -117,14 +117,14 @@ struct OpenSessionCard: View {
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel(summary.isLive ? "End \(summary.title)" : "Close \(summary.title)")
+            .accessibilityLabel(summary.isLive ? (summary.carrier == "rex" ? "Detach from \(summary.title)" : "End \(summary.title)") : "Close \(summary.title)")
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Open session, \(summary.title), over \(summary.carrier), \(summary.status)")
         .accessibilityHint("Returns to this session")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction(.default, open)
-        .accessibilityAction(named: summary.isLive ? "End session" : "Close session", end)
+        .accessibilityAction(named: summary.closeLabel, end)
     }
 
     /// The last lines of its screen, in the terminal's colours, refreshed every few

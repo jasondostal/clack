@@ -1,3 +1,4 @@
+import ClackRex
 import ClackTransport
 import Combine
 import SwiftUI
@@ -72,6 +73,17 @@ enum SessionTarget: Identifiable, Equatable {
         }
     }
 
+    /// Editing a saved host keeps its UUID. A tap should still use the
+    /// newly chosen protocol, endpoint, credential and jump route.
+    func canReturn(to other: SessionTarget) -> Bool {
+        guard hostKey == other.hostKey else { return false }
+        guard let a = login?.host, let b = other.login?.host else { return true }
+        guard Self.quickKey(a) == Self.quickKey(b), a.jumpHostID == b.jumpHostID else { return false }
+        if a.carrier == .rex { return true }
+        if a.carrier == .ssh, a.agentForwarding != b.agentForwarding { return false }
+        return a.startupCommand == b.startupCommand
+    }
+
     private static func quickKey(_ host: HostProfile) -> String {
         let endpoint = HostKeyTrust.endpoint(hostname: host.hostname.lowercased(), port: host.port,
                                              username: host.username)
@@ -83,10 +95,20 @@ enum SessionTarget: Identifiable, Equatable {
         return "quick-\(host.carrier.rawValue)-\(credential)-\(endpoint)"
     }
 
-    /// True when the carrier can't outlive iOS suspending the app (plain SSH): such a
+    /// Keep a quick connection unsaved and a saved login associated with
+    /// its credentials. Neither gets a startup command or agent forwarding.
+    var rexSetupShell: SessionTarget? {
+        switch self {
+        case .host(let host) where host.carrier == .rex: return .host(host.openingWith(.ssh))
+        case .quick(let host) where host.carrier == .rex: return .quick(host.openingWith(.ssh))
+        default: return nil
+        }
+    }
+
+    /// True when the carrier can't outlive iOS suspending the app (SSH and Rex): such a
     /// session gets the short background grace, then is closed (see SessionManager).
     var diesWhenSuspended: Bool {
-        login?.host.carrier == .ssh
+        login?.host.carrier == .ssh || login?.host.carrier == .rex
     }
 }
 
@@ -103,21 +125,26 @@ enum SessionAttention: Equatable, Comparable {
     case hostKey
     /// A program on the server asks to sign with a forwarded key (the Allow card).
     case agentSign
+    case rexPane
+    /// A program reports that it is waiting in its own pane.
+    case rexProgram
 
     private var rank: Int {
         switch self {
         case .bell: return 0
         case .ended: return 1
-        case .agentSign: return 2
-        case .signIn: return 3
-        case .hostKey: return 4
+        case .rexPane: return 2
+        case .rexProgram: return 3
+        case .agentSign: return 4
+        case .signIn: return 5
+        case .hostKey: return 6
         }
     }
 
     static func < (a: SessionAttention, b: SessionAttention) -> Bool { a.rank < b.rank }
 
     /// True when the session can't go on until the user answers it.
-    var isQuestion: Bool { self == .signIn || self == .hostKey || self == .agentSign }
+    var isQuestion: Bool { self != .bell && self != .ended }
 
     /// "Needs you: host key", for the switcher and the hosts screen.
     var label: String {
@@ -127,6 +154,8 @@ enum SessionAttention: Equatable, Comparable {
         case .signIn: return "Needs you: sign in"
         case .hostKey: return "Needs you: host key"
         case .agentSign: return "Needs you: key use"
+        case .rexPane: return "Choose a Rex pane"
+        case .rexProgram: return "Needs input"
         }
     }
 }
@@ -144,6 +173,7 @@ final class SessionController: ObservableObject, Identifiable {
     let credentialPrompter: CredentialPrompter
     /// Agent forwarding for this session: its Allow card, indicator and use log.
     let agent = AgentSession()
+    let rex = RexPrompter()
     let progress: ConnectProgress
     /// Looks after mosh sessions across suspension (SSH and the demo aren't attached).
     let resume: ResumeCoordinator
@@ -154,6 +184,13 @@ final class SessionController: ObservableObject, Identifiable {
     let openedAt = Date()
     /// What it waits for or did while off screen (nil on screen).
     @Published private(set) var attention: SessionAttention?
+    /// A program can unblock on its own, or remain blocked when we leave
+    /// the pane again. Keep the server's live state separate from the bell.
+    var visibleAttention: SessionAttention? {
+        if !isOnScreen, session.state == .running, session.rexStatus?.state == .blocked,
+           attention == nil || attention == .bell { return .rexProgram }
+        return attention
+    }
     /// Set when the app closed this SSH session because iOS was about to suspend the app
     /// (the ended card says so); cleared when it connects again.
     @Published private(set) var closedInBackground: Date?
@@ -194,6 +231,7 @@ final class SessionController: ObservableObject, Identifiable {
             connector.autoTrustNewKeys = LaunchOptions.autoTrustNew
             connector.onStep = { progress.reached($0) }
             connector.agent = agent
+            connector.selectRex = { [rex] browser in try await rex.choose(browser) }
             self.connector = connector
             factory = { size in try await connector.connect(host, size: size) }
         default:
@@ -247,9 +285,16 @@ final class SessionController: ObservableObject, Identifiable {
             guard let self, !self.isOnScreen else { return }
             if request != nil { self.raise(.signIn) } else { self.questionAnswered(.signIn) }
         }.store(in: &observers)
+        rex.$request.sink { [weak self] request in
+            guard let self, !self.isOnScreen else { return }
+            if request != nil { self.raise(.rexPane) } else { self.questionAnswered(.rexPane) }
+        }.store(in: &observers)
         agent.$prompt.sink { [weak self] prompt in
             guard let self, !self.isOnScreen else { return }
             if prompt != nil { self.raise(.agentSign) } else { self.questionAnswered(.agentSign) }
+        }.store(in: &observers)
+        session.$rexPane.compactMap { $0 }.sink { [weak self] pane in
+            self?.rex.previous = pane
         }.store(in: &observers)
         session.$state.sink { [weak self] state in
             guard let self else { return }
@@ -270,6 +315,7 @@ final class SessionController: ObservableObject, Identifiable {
     private func noteQuestions() {
         if hostKeyPrompter.request != nil { raise(.hostKey) } else if credentialPrompter.request != nil { raise(.signIn) }
         else if agent.prompt != nil { raise(.agentSign) }
+        else if rex.request != nil { raise(.rexPane) }
     }
 
     private func raise(_ what: SessionAttention) {
@@ -321,6 +367,7 @@ final class SessionController: ObservableObject, Identifiable {
         }
         hostKeyPrompter.answer(false)
         credentialPrompter.answer(nil)
+        rex.cancel()
         session.disconnect()
         closedInBackground = date
     }
@@ -330,6 +377,7 @@ final class SessionController: ObservableObject, Identifiable {
     func close() {
         hostKeyPrompter.answer(false)
         credentialPrompter.answer(nil)
+        rex.cancel()
         connector?.forgetTypedSecret()
         session.disconnect()
         terminal.close()
@@ -510,7 +558,7 @@ struct SessionView: View {
     var body: some View {
         SessionContent(controller: controller, session: controller.session,
                        hostKeyPrompter: controller.hostKeyPrompter,
-                       credentialPrompter: controller.credentialPrompter,
+                       credentialPrompter: controller.credentialPrompter, rex: controller.rex,
                        manager: manager)
     }
 }
@@ -520,6 +568,8 @@ private struct SessionContent: View {
     @ObservedObject var session: TerminalSession
     @ObservedObject var hostKeyPrompter: HostKeyPrompter
     @ObservedObject var credentialPrompter: CredentialPrompter
+    @ObservedObject var rex: RexPrompter
+    @EnvironmentObject private var activity: HostActivityStore
     @ObservedObject var manager: SessionManager
 
     /// Files, open over the terminal (which keeps running underneath).
@@ -541,6 +591,26 @@ private struct SessionContent: View {
     }
 
     private var target: SessionTarget { controller.target }
+
+    private var browseRexPanes: (() -> Void)? {
+        guard session.state == .running, session.rexPane != nil else { return nil }
+        return {
+            if manager.openAnother(from: controller) == .full {
+                // The menu offers the open tabs, the limit and Detach together.
+                menu.open(controller.controls)
+            }
+        }
+    }
+
+    private var openSSH: (() -> Void)? {
+        guard let shell = target.rexSetupShell, manager.sessions.count < SessionManager.limit else { return nil }
+        return { manager.open(shell, newSession: true) }
+    }
+
+    private var lastRexLocation: RexLocation? {
+        if case .host(let host) = target { return activity.lastRexPane[host.id] }
+        return nil
+    }
 
     /// Offered while this session's host has forwards running.
     private var openForwards: (() -> Void)? {
@@ -567,10 +637,7 @@ private struct SessionContent: View {
         let controls = controller.controls
         guard controls.keyboardLent else { return }
         controls.keyboardLent = false
-        DispatchQueue.main.async {
-            guard let view = controls.view, view.window != nil else { return }
-            _ = view.becomeFirstResponder()
-        }
+        controls.restoreKeyboard()
     }
 
     /// Ending a live session asks once (it isn't on its way out by itself); a session
@@ -589,16 +656,21 @@ private struct SessionContent: View {
     var body: some View {
         TerminalScreen(session: session, terminal: controller.terminal, controls: controller.controls,
                        carrierLabel: target.carrierLabel, endpoint: target.endpoint, progress: controller.progress,
+                       rex: rex,
                        inputEnabled: hostKeyPrompter.request == nil && credentialPrompter.request == nil
-                           && !menu.isOpen && confirmation == nil,
+                           && rex.request == nil && !menu.isOpen && confirmation == nil,
                        resumeActions: controller.resumeActions,
-                       endedNote: controller.closedInBackground == nil ? nil : .closedInBackground,
+                       endedNote: controller.closedInBackground == nil ? nil :
+                           (target.login?.host.carrier == .rex ? .rexDetached : .closedInBackground),
                        othersNeedingAttention: manager.attentionCount(excluding: controller.id),
                        onMenu: { menu.isOpen ? menu.close() : menu.open(controller.controls) },
                        onHosts: { manager.leave() },
+                       onRexPanes: browseRexPanes,
                        onFiles: SessionFiles.isOffered(state: session.state) ? { _ in openFiles() } : nil,
                        onSwipe: { forward in manager.showNeighbour(forward: forward) },
-                       onClose: { manager.end(controller.id) })
+                       openSSH: openSSH, onClose: { manager.cancelOpening(controller) })
+            .accessibilityHidden(menu.isOpen || rex.request != nil || credentialPrompter.request != nil ||
+                                 hostKeyPrompter.request != nil || controller.agent.prompt != nil)
             .overlay {
                 SessionMenuOverlay(menu: menu, manager: manager, current: controller,
                                    files: SessionFiles.isOffered(state: session.state) ? openFiles : nil,
@@ -614,7 +686,7 @@ private struct SessionContent: View {
                     .presentationBackground(p.canvas.color)
             }
             .sheet(item: $filesPanel, onDismiss: keyboardBackAfterFiles) { panel in
-                FileBrowserView(target: panel.target, handoff: panel.handoff)
+                FileBrowserView(target: panel.target, handoff: panel.handoff, locate: session.locateFilesDirectory)
                     .environment(\.palette, p)
                     .presentationBackground(p.canvas.color)
             }
@@ -634,8 +706,25 @@ private struct SessionContent: View {
                 } else if let request = credentialPrompter.request {
                     CredentialPromptView(request: request) { credentialPrompter.answer($0) }
                         .id(request.id)
+                } else if let browser = rex.request {
+                    RexPicker(host: target.title, browser: browser, sessions: rex.listing ?? browser.sessions,
+                              origin: manager.origin(of: controller)?.session.rexPane,
+                              lastOpened: lastRexLocation,
+                              returning: rex.previous.flatMap(RexLocation.init) ?? rex.returnTo,
+                              isOpen: { manager.openPane($0, from: target) != nil },
+                              close: { manager.cancelOpening(controller) },
+                              choose: chooseRex)
                 }
             }
+    }
+
+    private func chooseRex(_ selection: RexSelection) {
+        if case .attach(let pane) = selection, let open = manager.openPane(pane, from: target) {
+            manager.show(open.id)
+            manager.end(controller.id)
+        } else {
+            rex.answer(selection)
+        }
     }
 
     #if DEBUG

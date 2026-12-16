@@ -1,22 +1,26 @@
-Clack is an SSH and mosh client: it connects to servers the user owns or administers. It has no account, no in-app purchase, no server of its own and collects no data.
+Clack is an iPhone terminal client. Users supply their own hosts. There is no Clack account, purchase, subscription or developer-operated server. No sign-in is required for the demo.
 
-TRYING IT WITHOUT A SERVER
-On first launch the Hosts screen is empty. Tap "Try the demo" (also in the ... menu as "Demo session"). The demo is a terminal session that runs on the device with no network: type to see input echoed, try the key row above the keyboard (esc, ctrl, tab, arrows, symbols), pinch to change the text size, and type "help" for its commands, for example "ls -la" or "colors". Use the back arrow to return to Hosts without ending the session, or tap the folder to open Files and search the current folder. Tap the session name at the top left for the session menu: Find searches the scrollback (type "scrollback 500" first for some), Files opens a demo file tree ("Demo files" in the ... menu opens it too; browse, preview, share, upload, new folder, rename and delete all work on the in-memory tree), and Hosts leaves the session running so you can come back to it. The snippets key (list icon) sends saved commands. Type "links" for addresses to tap: Clack shows the whole address before opening anything.
+ON-DEVICE DEMO
 
-Keys (... menu > Keys > New) can be generated without a server: an Ed25519 key, or a Secure Enclave key, which on a device with Face ID can be set to ask for Face ID on each use (the Face ID prompt appears when the key is used to sign in to a server).
+1. On the empty Hosts screen, tap Try the demo. It’s also available in the top menu under Demo session. Type help, ls -la or colors. Try the extra key row, pinch to resize the text or type links to try the URL confirmation.
+2. Tap the session name and choose Compose. Type a command. Insert puts a single line at the prompt. Press Return to run it. A line break in Compose gives you Review instead. You can edit the paste or remove a trailing Return before sending.
+3. Type scrollback 500, then tap the session name and choose Find. The folder button opens Files with a sample file tree in memory. Try folder search, preview or rename. The back button returns to Hosts with the session still open.
+4. The Hosts menu also has Keys. Choose New to generate a key. Face ID for a protected Secure Enclave key is requested when the key is used to sign in.
 
-TRYING IT WITH A SERVER
-Any SSH server works: tap +, enter the host, port 22, user name and password, choose SSH, Save, then tap the host. The first connection shows the server's host key fingerprint to trust.
-Mosh needs mosh-server installed on the host and UDP ports 60000-61000 open to the phone; Clack starts mosh-server over SSH, then talks to it over UDP. With mosh, lock the phone or switch networks and come back: the session continues.
+OPTIONAL CONNECTIONS TO YOUR OWN HOST
 
-PERMISSIONS
-- Local network: asked the first time the user connects to a host on the local network.
-- Face ID: only for App Lock (Settings (gear on Hosts) > App lock, off by default: Clack asks for Face ID or the passcode when it opens) and for Secure Enclave keys set to "Ask each time".
-- Notifications: asked only when the user turns on Settings > Bell > Notify on bell (off by default). They are local notifications, posted on the device when a terminal session rings its bell while Clack is not on screen; no push, no server. To see one in the demo session, turn the setting on, type "bell 5", then leave the app.
-- Add to Photos: only if the user picks Save Image in the share sheet for a downloaded file.
+Tap + to add an SSH host. Enter a hostname, port, user name and credentials. Save and tap the host. Verify the host key fingerprint before connecting. Use the menu beside the host and choose Open with to use a different protocol for this connection. You can also choose the protocol in Quick connect.
 
-KEYS AND PRIVACY
-Private keys are stored in the Keychain on the device. Secure Enclave keys are created in the Secure Enclave and never leave the device. Keys and passwords sync only through the user's own iCloud Keychain, and only if the user turns on "Sync keys and passwords" in Settings; hosts, settings, known host keys and snippets sync through the user's own iCloud key-value storage. Nothing is sent to the developer.
+Mosh requires mosh-server on that host and a reachable UDP port, usually 60000–61000. SSH starts the session, then Mosh uses UDP. Lock the phone, change networks and return to the app to try resume.
 
-ENCRYPTION
-The app uses SSH and mosh encryption (standard algorithms; details in the export compliance answers). It is not offered in France.
+Rex support is experimental. It requires a running Rex server for the SSH user. We tested Rex 1.0.1 on Linux. The rex command must be on the SSH login’s PATH or at ~/.local/bin/rex. On that host, run rex server start if needed.
+
+In Clack, save a host with Rex selected, open it and tap New Rex session. Run echo $$ and note the number. Tap Rex panes beside the session name (Panes on smaller screens). The green check marks the current pane. The eye opens a read-only preview. Go back, tap the session name, then Detach. Choose Return to last pane from the Rex host’s menu and repeat echo $$ to see the same shell. Server features require a real server and are unavailable in the offline demo.
+
+PERMISSIONS AND STORAGE
+
+Local network access is requested for a local host. Face ID is optional for App lock and for keys set to Ask each time. Notifications are local and optional. Enable Settings > Bell > Notify on bell, enter bell 5 in the demo and leave the app. Add to Photos is used only for Save Image in the share sheet.
+
+Host profiles, settings, known host keys and snippets can sync through the user’s iCloud. Passwords and software keys use the Keychain and sync only if the user enables Sync keys and passwords. Secure Enclave keys, Mosh resume secrets and the last Rex pane shortcut stay on this device. Clack sends no data to the developer.
+
+Clack carries Rex traffic over the authenticated SSH connection. Mosh uses its own encrypted UDP connection after the SSH login.

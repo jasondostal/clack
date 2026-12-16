@@ -33,7 +33,7 @@ final class FakeCarriers: @unchecked Sendable {
     var verdict: @Sendable (Credential) -> Error? = { _ in nil }
 
     var connectors: CarrierConnectors {
-        CarrierConnectors(ssh: connect(.ssh), mosh: connect(.mosh))
+        CarrierConnectors(ssh: connect(.ssh), mosh: connect(.mosh), rex: { [self] _ in connect(.rex) })
     }
 
     private func connect(_ carrier: Carrier) -> CarrierConnect {
@@ -76,9 +76,13 @@ final class CarrierSelectionTests: XCTestCase {
 
         let first = try await connector.connect(mosh, size: size) as? ScriptedTransport
         let second = try await connector.connect(ssh, size: size) as? ScriptedTransport
+        var rex = ssh
+        rex.carrier = .rex
+        let third = try await connector.connect(rex, size: size) as? ScriptedTransport
+        XCTAssertEqual(third?.label, "rex")
         XCTAssertEqual(first?.label, "mosh")
         XCTAssertEqual(second?.label, "ssh")
-        XCTAssertEqual(carriers.calls.map(\.carrier), [.mosh, .ssh])
+        XCTAssertEqual(carriers.calls.map(\.carrier), [.mosh, .ssh, .rex])
     }
 
     func testCarrierLabelsForTheSessionBar() {

@@ -25,6 +25,8 @@ targets:
       - package: ClackCore
         product: ClackMosh
       - package: ClackCore
+        product: ClackRex
+      - package: ClackCore
         product: ClackSFTP
       - package: SwiftTerm
     # iCloud key-value storage (hosts, known hosts and settings sync). Keychain sync
@@ -46,7 +48,7 @@ targets:
         # from MARKETING_VERSION / CURRENT_PROJECT_VERSION below (XcodeGen otherwise writes a literal 1.0 / 1)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        NSLocalNetworkUsageDescription: Clack connects to SSH and mosh servers on your local network.
+        NSLocalNetworkUsageDescription: Clack connects to SSH, Mosh and Rex servers on your local network.
         # App Lock (Settings) unlocks with Face ID; Secure Enclave keys set to "Ask each
         # time" confirm with Face ID before signing in.
         NSFaceIDUsageDescription: Clack asks for Face ID to open the app when App Lock is on, and before it signs in with a Secure Enclave key that is set to ask each time.
@@ -93,8 +95,8 @@ targets:
         # alternate (AppIcon-Esc); both come from tools/icon/make_icon.py.
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: AppIcon-Esc
-        MARKETING_VERSION: "1.1"
-        CURRENT_PROJECT_VERSION: "2"
+        MARKETING_VERSION: "1.2"
+        CURRENT_PROJECT_VERSION: "6"
     scheme:
       testTargets:
         - ClackTests

@@ -11,8 +11,8 @@ struct FileBrowserView: View {
     @StateObject private var controller: FileBrowserController
     @Environment(\.dismiss) private var dismiss
 
-    init(target: FilesTarget, handoff: FilesHandoff? = nil) {
-        _controller = StateObject(wrappedValue: FileBrowserController(target: target, handoff: handoff))
+    init(target: FilesTarget, handoff: FilesHandoff? = nil, locate: FileBrowserModel.DirectoryLookup? = nil) {
+        _controller = StateObject(wrappedValue: FileBrowserController(target: target, handoff: handoff, locate: locate))
     }
 
     var body: some View {
@@ -117,7 +117,7 @@ private struct FileBrowserContent: View {
         .task {
             guard !started else { return }
             started = true
-            await model.start()
+            await model.start(locate: controller.locate)
             #if DEBUG
             await applyDebugOptions()
             #endif

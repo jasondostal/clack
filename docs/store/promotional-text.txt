@@ -1,1 +1,1 @@
-Several sessions at once, mosh that comes back after your iPhone sleeps, typing that shows before a slow server answers, and Secure Enclave keys that stay on the phone.
+SSH for a quick shell, Mosh for the commute and experimental Rex for the editor you left running. Try another protocol from the same saved host.

@@ -76,6 +76,8 @@ struct FontReadout: Equatable {
 final class TerminalControls: ObservableObject {
     weak var view: SessionTerminalView?
 
+    /// Held only while the local editor is on screen.
+    @Published var composition: TerminalComposition?
     /// Multi-line text waiting for "Paste".
     @Published var pendingPaste: String?
     /// A tapped link waiting on the link card (Open, Copy).
@@ -96,16 +98,31 @@ final class TerminalControls: ObservableObject {
 
     init() {
         let center = NotificationCenter.default
+        // Switching terminals can resign first responder inside a SwiftUI
+        // update. Publish the keyboard change on the next turn of the main queue.
         observers.append(center.addObserver(forName: UIResponder.keyboardWillShowNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.keyboardShown = true }
+            DispatchQueue.main.async { [weak self] in
+                if self?.keyboardShown != true { self?.keyboardShown = true }
+            }
         })
         observers.append(center.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.keyboardShown = false }
+            DispatchQueue.main.async { [weak self] in
+                if self?.keyboardShown != false { self?.keyboardShown = false }
+            }
         })
     }
 
     deinit {
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    /// After a sheet's own text field has released focus, the terminal
+    /// needs to become first responder again, including with hardware keys.
+    func restoreKeyboard() {
+        DispatchQueue.main.async { [weak self] in
+            guard let view = self?.view, view.window != nil else { return }
+            _ = view.becomeFirstResponder()
+        }
     }
 
     // MARK: Paste

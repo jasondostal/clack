@@ -61,7 +61,7 @@ struct HostEditorView: View {
     private func next(after field: Field) -> Field? {
         let order: [Field] = usesKey ? [.hostname, .username, .port, .name, .command]
                                      : [.hostname, .username, .port, .name, .password, .command]
-        let fields = moreOptions ? order : order.filter { $0 != .command }
+        let fields = moreOptions && carrier != .rex ? order : order.filter { $0 != .command }
         guard let index = fields.firstIndex(of: field), index + 1 < fields.count else { return nil }
         return fields[index + 1]
     }
@@ -141,18 +141,20 @@ struct HostEditorView: View {
                         DisclosureGroup(isExpanded: $moreOptions) {
                             VStack(alignment: .leading, spacing: Space.xl) {
                                 HostGroupPicker(group: $group, groups: hosts.groupNames).id(EditorSection.group)
-                                commandSection
+                                if carrier != .rex { commandSection }
                                 routeSection.id(EditorSection.route)
-                                forwardsSection.id(EditorSection.forwards)
-                                AgentForwardingSection(setting: $agentForwarding, carrier: carrier,
-                                                       signInKeyID: usesKey ? keyID : nil, keys: keys).id(EditorSection.agent)
+                                if carrier != .rex {
+                                    forwardsSection.id(EditorSection.forwards)
+                                    AgentForwardingSection(setting: $agentForwarding, carrier: carrier,
+                                                           signInKeyID: usesKey ? keyID : nil, keys: keys).id(EditorSection.agent)
+                                }
                             }
                             .padding(.top, Space.m)
                         } label: {
                             VStack(alignment: .leading, spacing: Space.xs) {
                                 Label("More options", systemImage: "slider.horizontal.3")
                                     .font(.body.weight(.semibold)).foregroundStyle(p.text.color)
-                                Text("Group, startup command, jump host and forwarding")
+                                Text(carrier == .rex ? "Group and jump host" : "Group, startup command, jump host and forwarding")
                                     .font(.footnote).foregroundStyle(p.textSecondary.color)
                             }
                             .padding(.vertical, Space.s)
@@ -270,12 +272,7 @@ struct HostEditorView: View {
     private var carrierSection: some View {
         VStack(alignment: .leading, spacing: Space.m) {
             SectionLabel("Connect with")
-            ConnectionChoice(options: [
-                .init(value: Carrier.ssh, title: "SSH", detail: "Standard SSH. Reconnect if your network changes.",
-                      symbol: "point.3.connected.trianglepath.dotted"),
-                .init(value: Carrier.mosh, title: "Mosh", detail: "Roam between networks. Requires mosh-server.",
-                      symbol: "antenna.radiowaves.left.and.right"),
-            ], selection: $carrier)
+            ConnectionChoice(options: Carrier.choices, selection: $carrier)
         }
     }
 

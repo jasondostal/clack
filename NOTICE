@@ -11,13 +11,18 @@ SwiftTerm 1.99.3
            authors; (c) 2014-2016 SourceLair Private Company; (c) 2012-2013 Christopher
            Jeffrey; (c) 2016 Ryan L McIntyre. Text: Clack/Resources/Licenses/SwiftTerm-MIT.txt
 
+libghostty-vt 1.1.0 (binary XCFramework, for Rex terminal snapshot restoration)
+  Source:  https://github.com/ghostty-org/ghostty
+  Licence: MIT. Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors.
+           Text: Clack/Resources/Licenses/Ghostty-MIT.txt
+
 SwiftNIO SSH 0.15.1 (swift-nio-ssh), modified by Clack: see the vendored copy's entry
 below
   Source:  https://github.com/apple/swift-nio-ssh
   Licence: Apache 2.0. Copyright Apple Inc. and the SwiftNIO project authors.
            Text: Clack/Resources/Licenses/Apache-2.0.txt
 
-SwiftNIO 2.105.0 (swift-nio: NIOCore, NIOPosix, NIOEmbedded, NIOFoundationCompat and
+SwiftNIO 2.105.0 (swift-nio: NIOCore, NIOPosix, NIOHTTP1, NIOWebSocket, NIOEmbedded, NIOFoundationCompat and
 their internal modules)
   Source:  https://github.com/apple/swift-nio
   Licence: Apache 2.0. Copyright Apple Inc. and the SwiftNIO project authors.

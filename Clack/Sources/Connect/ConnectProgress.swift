@@ -11,12 +11,13 @@ enum ConnectStep: Int, CaseIterable, Comparable {
 
     static func < (a: ConnectStep, b: ConnectStep) -> Bool { a.rawValue < b.rawValue }
 
-    /// The words for this step; `carrier` is "ssh", "mosh" or "demo".
+    /// The words for this step; `carrier` is "ssh", "mosh", "rex" or "demo".
     func title(carrier: String) -> String {
         switch self {
         case .connecting: return "Resolving and connecting"
         case .verifyingHostKey: return "Checking the host key"
         case .authenticating:
+            if carrier == "rex" { return "Signing in, connecting to Rex" }
             return carrier == "mosh" ? "Signing in, starting mosh-server" : "Signing in, opening a shell"
         }
     }

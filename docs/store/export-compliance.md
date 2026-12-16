@@ -4,7 +4,11 @@ This is not legal advice and does not decide anything. It lists the facts App St
 Connect's encryption questions ask about, checked against the code on 2026-11-11, so the
 owner can answer them (and file any documentation) himself.
 
-## What the build declares today
+## Clack 1.2
+
+Rex carries its control and terminal data inside the existing SSH transport. The client uses libghostty-vt for terminal snapshots. Build 6 retains the encryption declaration from 1.1. App Store Connect recorded `usesNonExemptEncryption` as `false` for this build.
+
+## Original declaration
 
 Build 1 was uploaded without `ITSAppUsesNonExemptEncryption`; the owner answered the
 questions in App Store Connect on 2026-11-11 (standard algorithms in addition to the

@@ -1,1 +1,1 @@
-sftp,shell,server,sysadmin,linux,unix,remote,2fa,rsa,tmux,devops,ed25519,secure enclave,keys,homelab
+sftp,shell,rex server,sysadmin,linux,unix,remote,2fa,tmux,devops,ed25519,secure enclave,keys,homelab

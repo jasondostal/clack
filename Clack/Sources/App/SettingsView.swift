@@ -18,8 +18,10 @@ struct SettingsView: View {
             panel
             #if DEBUG
             .task {
-                // -debugSync: open at the iCloud section.
-                guard LaunchOptions.syncState != nil else { return }
+                // An explicit section (including "top") wins over the
+                // sync fixture's usual scroll to the iCloud settings.
+                guard LaunchOptions.syncState != nil,
+                      UserDefaults.standard.string(forKey: "debugSettingsSection") == nil else { return }
                 try? await Task.sleep(nanoseconds: 300_000_000)
                 proxy.scrollTo(SyncSettingsSection.id, anchor: .top)
             }

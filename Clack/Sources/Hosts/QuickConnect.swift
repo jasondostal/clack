@@ -193,12 +193,7 @@ struct QuickConnectView: View {
                 }
             }
             PanelSection("Connect with") {
-                ConnectionChoice(options: [
-                    .init(value: Carrier.ssh, title: "SSH", detail: "Standard SSH. Reconnect if your network changes.",
-                          symbol: "point.3.connected.trianglepath.dotted"),
-                    .init(value: Carrier.mosh, title: "Mosh", detail: "Roam between networks. Requires mosh-server.",
-                          symbol: "antenna.radiowaves.left.and.right"),
-                ], selection: $carrier)
+                ConnectionChoice(options: Carrier.choices, selection: $carrier)
             }
             PanelSection("Sign in with") {
                 ConnectionChoice(options: [

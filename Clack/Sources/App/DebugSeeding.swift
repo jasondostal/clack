@@ -118,17 +118,17 @@ enum DebugSeeding {
         return "-----BEGIN OPENSSH PRIVATE KEY-----\n\(body)\n-----END OPENSSH PRIVATE KEY-----"
     }
 
-    /// `name,hostname,port,user[,ssh|mosh]`, key text from CLACK_DEBUG_KEY.
+    /// `name,hostname,port,user[,ssh|mosh|rex]`, key text from CLACK_DEBUG_KEY.
     private static func seedHost(_ spec: String, into hosts: HostStore) async {
         let parts = spec.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
         guard parts.count == 4 || parts.count == 5, let port = Int(parts[2]) else {
-            NSLog("Clack: -debugSeedHost wants name,hostname,port,user[,ssh|mosh]")
+            NSLog("Clack: -debugSeedHost wants name,hostname,port,user[,ssh|mosh|rex]")
             return
         }
         var carrier = Carrier.ssh
         if parts.count == 5 {
             guard let parsed = Carrier(rawValue: parts[4].lowercased()) else {
-                NSLog("Clack: -debugSeedHost carrier must be ssh or mosh")
+                NSLog("Clack: -debugSeedHost carrier must be ssh, mosh or rex")
                 return
             }
             carrier = parsed

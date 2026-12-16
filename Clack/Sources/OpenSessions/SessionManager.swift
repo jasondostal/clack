@@ -1,3 +1,4 @@
+import ClackRex
 import Combine
 import Foundation
 
@@ -34,6 +35,11 @@ struct OpenSessionSummary: Identifiable, Equatable {
     let isLive: Bool
     /// The session forwards an agent right now (the menu's key glyph).
     var forwardsAgent = false
+
+    var closeLabel: String {
+        guard isLive else { return "Close session" }
+        return carrier == "rex" ? "Detach" : "End session"
+    }
 }
 
 @MainActor
@@ -56,8 +62,11 @@ final class SessionManager: ObservableObject {
     var makeController: (SessionTarget, String) -> SessionController
     /// A session got as far as running (each time it does).
     var onRunning: ((SessionController) -> Void)?
+    /// A running Rex pane returned to the foreground without a new login.
+    var onShowRexPane: ((SessionController, RexPane) -> Void)?
     /// A session that had run was left (Hosts) or ended (the "save this host?" offer).
     var onLeft: ((SessionController) -> Void)?
+    private var openedFrom: [UUID: UUID] = [:]
     private var watchers: [UUID: [AnyCancellable]] = [:]
 
     enum OpenResult: Equatable {
@@ -83,7 +92,7 @@ final class SessionManager: ObservableObject {
 
     func controller(_ id: UUID) -> SessionController? { sessions.first { $0.id == id } }
 
-    static let fullMessage = "Clack keeps up to \(limit) sessions open at once. End one to open another."
+    static let fullMessage = "Clack keeps up to \(limit) sessions open at once. Detach a Rex pane or close a session to open another."
 
     // MARK: Opening and switching
 
@@ -91,7 +100,8 @@ final class SessionManager: ObservableObject {
     /// (unless `newSession`). A resumed session is always its own. `show`: put it on
     /// screen (otherwise it connects out of sight, at the last terminal size).
     @discardableResult
-    func open(_ target: SessionTarget, newSession: Bool = false, show: Bool = true) -> OpenResult {
+    func open(_ target: SessionTarget, newSession: Bool = false, show: Bool = true,
+              returnTo: RexLocation? = nil) -> OpenResult {
         let isResumed: Bool
         if case .resumed = target { isResumed = true } else { isResumed = false }
         if !newSession, !isResumed, let existing = session(for: target) {
@@ -104,6 +114,10 @@ final class SessionManager: ObservableObject {
         }
         guard sessions.count < Self.limit else { return .full }
         let controller = makeController(target, title(for: target))
+        if case .host(let host) = target, host.carrier == .rex {
+            controller.rex.returnTo = returnTo
+        }
+        if newSession, show, let origin = visibleID { openedFrom[controller.id] = origin }
         sessions.append(controller)
         watch(controller)
         if show {
@@ -115,14 +129,37 @@ final class SessionManager: ObservableObject {
         return .opened(controller.id)
     }
 
+    /// A shortcut and the session menu both start an independent login. Ignore
+    /// a second tap on the outgoing bar while its replacement slides in.
+    @discardableResult
+    func openAnother(from source: SessionController) -> OpenResult? {
+        guard visibleID == source.id else { return nil }
+        return open(source.target.freshLogin, newSession: true)
+    }
+
+    /// The terminal under a picker. The saved last visit may belong to a
+    /// different tab, or the user may have entered from Hosts.
+    func origin(of controller: SessionController) -> SessionController? {
+        openedFrom[controller.id].flatMap { self.controller($0) }
+    }
+
     /// The open session for the target's host: one still going before an ended one,
     /// then the one shown most recently.
     func session(for target: SessionTarget) -> SessionController? {
-        let key = target.hostKey
-        return sessions.filter { $0.target.hostKey == key }.max { a, b in
+        sessions.filter { target.canReturn(to: $0.target) }.max { a, b in
             let liveA = Self.isLive(a), liveB = Self.isLive(b)
             if liveA != liveB { return !liveA }
             return a.lastShown < b.lastShown
+        }
+    }
+
+    /// An already open pane belongs to this app only when the server still
+    /// names the same client as its owner. Switch to it without a takeover.
+    func openPane(_ pane: RexPane, from target: SessionTarget) -> SessionController? {
+        guard let owner = pane.owner else { return nil }
+        return sessions.first { candidate in
+            guard candidate.target.endpoint == target.endpoint, let live = candidate.session.rexPane else { return false }
+            return live.sessionID == pane.sessionID && live.id == pane.id && live.owner == owner
         }
     }
 
@@ -131,7 +168,11 @@ final class SessionManager: ObservableObject {
     func title(for target: SessionTarget) -> String {
         if case .resumed(let record) = target { return record.title }
         let base = target.title
-        let taken = Set(sessions.filter { $0.target.hostKey == target.hostKey }.map(\.title))
+        // The carrier badge distinguishes SSH, Mosh and Rex. Number only
+        // additional tabs of that kind, so “Studio 3” isn't its first SSH login.
+        let taken = Set(sessions.filter {
+            $0.target.hostKey == target.hostKey && $0.target.carrierLabel == target.carrierLabel
+        }.map(\.title))
         if !taken.contains(base) { return base }
         var n = 2
         while taken.contains("\(base) \(n)") { n += 1 }
@@ -147,6 +188,7 @@ final class SessionManager: ObservableObject {
         next.setOnScreen(true)
         visibleID = id
         lastVisibleID = id
+        if let pane = next.session.rexPane { onShowRexPane?(next, pane) }
     }
 
     /// Back to the hosts screen; the session on screen keeps running.
@@ -165,11 +207,18 @@ final class SessionManager: ObservableObject {
         show(sessions[next].id)
     }
 
+    /// A cancelled second login should land back where it started.
+    func cancelOpening(_ controller: SessionController) {
+        if visibleID == controller.id, let origin = origin(of: controller) { show(origin.id) }
+        end(controller.id)
+    }
+
     /// Ends a session for good and drops it (the hosts screen if it was on screen).
     func end(_ id: UUID) {
         guard let index = index(of: id) else { return }
         let controller = sessions.remove(at: index)
         watchers[id] = nil
+        openedFrom[id] = nil
         let didRun = controller.session.hasRun
         if visibleID == id { visibleID = nil }
         if lastVisibleID == id { lastVisibleID = nil }
@@ -190,24 +239,28 @@ final class SessionManager: ObservableObject {
 
     /// Other sessions waiting for the user (the session chip's badge).
     func attentionCount(excluding id: UUID?) -> Int {
-        sessions.filter { $0.id != id && $0.attention != nil }.count
+        sessions.filter { $0.id != id && $0.visibleAttention != nil }.count
     }
 
     var summaries: [OpenSessionSummary] { sessions.map(summary) }
 
     func summary(_ controller: SessionController) -> OpenSessionSummary {
-        OpenSessionSummary(id: controller.id, title: controller.title, carrier: controller.target.carrierLabel,
-                           endpoint: controller.target.endpoint, health: LinkHealth.state(of: controller.session),
-                           status: Self.status(of: controller), attention: controller.attention,
-                           isOnScreen: controller.id == visibleID, isLive: Self.isLive(controller),
-                           forwardsAgent: controller.agent.isForwarding)
+        let name = controller.session.rexPane?.switcherTitle
+            ?? controller.rex.previous?.chipTitle(host: controller.title) ?? controller.title
+        return OpenSessionSummary(id: controller.id, title: name, carrier: controller.target.carrierLabel,
+                                  endpoint: controller.target.endpoint, health: LinkHealth.state(of: controller.session),
+                                  status: Self.status(of: controller), attention: controller.visibleAttention,
+                                  isOnScreen: controller.id == visibleID, isLive: Self.isLive(controller),
+                                  forwardsAgent: controller.agent.isForwarding)
     }
 
     /// One line on where a session stands, in the user's words.
     static func status(of controller: SessionController) -> String {
         let session = controller.session
         if let attention = controller.attention, attention.isQuestion { return attention.label }
-        if controller.closedInBackground != nil, case .ended = session.state { return "Closed in the background" }
+        if controller.closedInBackground != nil, case .ended = session.state {
+            return controller.target.carrierLabel == "rex" ? "Detached in the background" : "Closed in the background"
+        }
         if let issue = session.resumeIssue { return issue.title }
         let base: String
         switch session.state {
@@ -217,6 +270,11 @@ final class SessionManager: ObservableObject {
         case .resuming: base = "Reconnecting"
         case .ended(let failure): base = failure == nil ? "Ended" : "Connection failed"
         }
+        if let pane = session.rexPane, session.stalledSince == nil {
+            let context = pane.switcherContext(host: controller.title)
+            let label = session.rexStatus.map { $0.summary + " · " + context } ?? context
+            return label + (controller.visibleAttention == .bell ? " · bell rang" : "")
+        }
         if controller.attention == .bell { return base + " · bell rang" }
         return base
     }
@@ -225,6 +283,12 @@ final class SessionManager: ObservableObject {
     static func endConfirmation(for controller: SessionController, confirm: @escaping () -> Void) -> ConfirmationRequest {
         let message: String
         switch controller.target.login?.host.carrier {
+        case .rex?:
+            return ConfirmationRequest(title: "Detach from \(controller.title)?",
+                                       message: "The Rex shell and its programs will keep running on the server.",
+                                       detail: controller.session.rexPane.map { [$0.breadcrumb] } ?? [],
+                                       confirmTitle: "Detach", confirmSymbol: "rectangle.portrait.and.arrow.right",
+                                       confirm: confirm)
         case .mosh?:
             message = "Ends the mosh session on the server. Programs running in it stop, unless they run inside tmux or screen."
         case .ssh?:
@@ -281,6 +345,8 @@ final class SessionManager: ObservableObject {
         let changes: [AnyPublisher<Void, Never>] = [
             session.$state.map { _ in () }.eraseToAnyPublisher(),
             session.$stalledSince.map { _ in () }.eraseToAnyPublisher(),
+            session.$rexPane.map { _ in () }.eraseToAnyPublisher(),
+            session.$rexStatus.map { _ in () }.eraseToAnyPublisher(),
             session.$resumeIssue.map { _ in () }.eraseToAnyPublisher(),
             controller.$attention.map { _ in () }.eraseToAnyPublisher(),
             controller.$closedInBackground.map { _ in () }.eraseToAnyPublisher(),
@@ -291,6 +357,7 @@ final class SessionManager: ObservableObject {
         }]
         cancellables.append(session.$state.removeDuplicates().sink { [weak self, weak controller] state in
             guard state == .running, let controller else { return }
+            self?.openedFrom[controller.id] = nil
             // After the change lands (the publisher fires before it).
             DispatchQueue.main.async { self?.onRunning?(controller) }
         })

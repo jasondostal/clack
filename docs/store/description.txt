@@ -1,41 +1,39 @@
-Clack is an SSH and mosh client for iPhone, made to feel like a good keyboard: keycaps that press, a key row that has what a shell needs, and sessions that are still there when you come back.
+Clack is an SSH, Mosh and Rex terminal for iPhone. Check a build on the train, edit a file on your server or pick up the shell you left open yesterday. Try the demo on your phone before adding a host.
 
-MOSH THAT KEEPS GOING
-Clack has its own mosh client, written for iOS. Switch from Wi-Fi to cellular, lock the phone, leave the app for an hour: a mosh session picks up where it was, and if iOS closed the app in the meantime, Clack reopens your sessions at launch. On a slow link, predictive echo shows your typing right away and corrects itself if the server disagrees.
-
-SEVERAL SESSIONS AT ONCE
-Leaving a session doesn't end it. Open up to eight, switch from the session menu, and see them all on the hosts screen with a live preview. A session that needs you is marked. iOS can't keep a plain SSH connection alive in the background for long; when it closes one, Clack says so and reconnects with one tap. Mosh sessions simply resume.
+ONE HOST, SEVERAL WAYS IN
+Save your login once. Tap the host to use your usual connection, or choose Open with to use a different protocol this time. Keep up to eight sessions open. Swipe along the session bar to switch, or go back to Hosts for a live preview of each one.
 
 SSH
-Connect with a password or a key. Clack checks each server's host key the first time you connect, shows its fingerprint to compare, and warns you clearly if it ever changes. Reach a server through a jump host, or a chain of them. Servers that ask for a one-time code (keyboard-interactive, as used for two-factor) get a prompt for each answer. Quick connect takes user@host:port for a one-off session.
+Sign in with a password or a key. Compare the server’s fingerprint on first use and get a warning if the host key changes. Use a jump host or a chain of them. Answer keyboard-interactive prompts for one-time codes. Quick connect accepts user@host:port. If iOS closes a plain SSH connection in the background, tap to reconnect.
 
-KEYS
-Import an OpenSSH private key (Ed25519, ECDSA or RSA, passphrase-protected too), or make an Ed25519 key on the phone. Or make a Secure Enclave key: the private key is created inside the iPhone's Secure Enclave and can't be copied out, synced or backed up. Set it to ask for Face ID, Touch ID or the passcode on every sign-in if you like. Copy or share any key's public key to put on your servers.
+MOSH
+Walk out of Wi-Fi range, lock your phone or switch apps. Clack can resume a Mosh session even after iOS has closed the app, as long as the server is still holding it. On a slow connection, predictive echo shows what you type right away and corrects it when the server answers.
 
-Agent forwarding lets a server you trust sign with a key on your phone, for a git pull or an onward ssh, without the key leaving it. It is off unless you turn it on for a host, asks before each use by default, and always shows when a key was used.
+Mosh needs mosh-server and a reachable UDP port, usually in the 60000–61000 range. It keeps the current screen. Use tmux on the server for scrollback.
 
-IN THE TERMINAL
-Find text in the scrollback, with a match count and every match highlighted. Tap a link and Clack shows the whole address before opening it, including where a disguised link really goes. Programs on the server can copy to your clipboard (tmux, vim) only if you allow it. A bell from a session you aren't looking at can send a notification.
+REX • EXPERIMENTAL
+Leave an editor running on the server. Look through your Rex sessions and preview recent output without changing the size of someone else’s terminal. Open a pane, give it a name, start a new window or detach and return to the same pane later.
 
-A KEY ROW FOR THE SHELL
-Esc, Ctrl (tap for one key, double-tap to lock), Tab, arrows that repeat when held, and the symbols a shell needs, above the keyboard. Haptics per key and an optional key click. Pinch to change the text size.
+Tap Rex panes beside the session name to switch sessions while your current pane stays connected. If a coding agent or another program reports that it needs input, a badge on the session bar points you to the right tab.
+
+Clack connects over SSH to a running Rex server. Each tab shows one terminal pane.
+
+MADE FOR YOUR THUMBS
+Esc, Ctrl, Tab, repeating arrows and shell symbols sit above the keyboard. Double-tap Ctrl to lock it. Turn on haptics or key clicks, pinch to change the text size and choose Graphite or Slate.
+
+Tap the session name and choose Compose to edit locally. Insert a line without pressing Return, trim a stray newline or review a multiline paste before it reaches the shell. Save commands you use often as snippets.
+
+Find text in scrollback. See a link’s destination before opening it. Choose whether a program can write to your clipboard. Get a local notification when a session rings its bell.
 
 FILES
-Browse a host's files over SFTP: search a folder, preview and share files, upload from the Files app, make folders, rename and delete.
+Browse over SFTP. Search a folder, preview and share files, upload from the Files app, make folders, rename and delete. From a Rex terminal, Files can open where the current program is working.
 
-SNIPPETS
-Save the commands you type often and send them from the session bar with one tap, or type them without Return to edit first.
+KEYS AND HOSTS
+Import an OpenSSH private key in Ed25519, ECDSA or RSA format, including passphrase-protected keys. Generate an Ed25519 key on the phone or create a Secure Enclave key that stays on this device. Require Face ID, Touch ID or your passcode when you sign in with it.
 
-HOSTS
-Paste your ~/.ssh/config and Clack turns it into hosts, with a preview first and one tap to undo. Group and search hosts, and give each a startup command. Port forwards run while a session is open and Clack is on screen.
+Paste your SSH config to import hosts with a preview and undo. Organize hosts into groups and search by name. Set up startup commands, port forwards or agent forwarding for supported connections.
 
-YOUR HOSTS ON ALL YOUR DEVICES
-Hosts, settings, known host keys and snippets sync through your own iCloud. Keys and passwords stay on the device unless you turn on Sync keys and passwords, which keeps them in your iCloud Keychain. Secure Enclave keys never sync.
+PRIVACY
+No Clack account, analytics, ads or tracking. Clack connects directly to the servers you choose. Optional App lock hides the terminal in the app switcher and checks your identity when you come back.
 
-PRIVATE BY DESIGN
-No account, no analytics, no ads, no tracking. Clack has no server of its own: it talks only to the hosts you connect to, and to Apple's iCloud for your sync. An optional app lock asks for Face ID when you come back and hides the terminal in the app switcher. Two themes, Graphite and Slate.
-
-TRY IT WITHOUT A SERVER
-The demo session runs on the phone, so you can try the terminal, the key row and Files before adding a host.
-
-Mosh needs mosh-server installed on the host and UDP ports 60000-61000 reachable. Mosh sessions hold the current screen, not scrollback history; use tmux on the server for that.
+Hosts, settings, known host keys and snippets can sync through your iCloud. Keys and passwords stay on the device unless you enable iCloud Keychain sync in Clack. Secure Enclave keys never sync.

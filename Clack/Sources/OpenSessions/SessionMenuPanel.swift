@@ -32,6 +32,8 @@ extension SessionAttention {
         case .signIn: return "key.fill"
         case .hostKey: return "exclamationmark.shield.fill"
         case .agentSign: return AgentGlyph.symbol
+        case .rexPane: return "rectangle.stack"
+        case .rexProgram: return "hand.raised.fill"
         }
     }
 }
@@ -63,7 +65,7 @@ struct SessionMenuOverlay: View {
                     SessionMenuPanel(menu: menu, manager: manager, current: current, files: files,
                                      forwards: forwards, find: find, end: end,
                                      compact: compact,
-                                     listHeight: min(340, max(112, geometry.size.height - (compact ? 150 : 300))))
+                                     listHeight: min(340, max(112, geometry.size.height - (compact ? 202 : 300))))
                         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
             }
@@ -81,13 +83,17 @@ private struct SessionMenuPanel: View {
     var forwards: (() -> Void)? = nil
     var find: (() -> Void)? = nil
     let end: () -> Void
-    /// Landscape: the actions in one row, so the list keeps its room.
+    /// Landscape: two rows leave space for the list without splitting button labels.
     var compact = false
     let listHeight: CGFloat
     @Environment(\.palette) private var p
     @Environment(\.dynamicTypeSize) private var typeSize
     @AccessibilityFocusState private var titleFocused: Bool
     @State private var rowsHeight: CGFloat = 0
+    @State private var namingPane = false
+    @State private var paneName = ""
+    @State private var savingPane = false
+    @State private var renameError: String?
 
     private var isFull: Bool { manager.sessions.count >= SessionManager.limit }
 
@@ -109,6 +115,15 @@ private struct SessionMenuPanel: View {
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape) { menu.close() }
         .onAppear { titleFocused = true }
+        .alert("Rename Rex pane", isPresented: $namingPane) {
+            TextField("Pane name", text: $paneName)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button("Cancel", role: .cancel) {}
+            Button("Rename", action: renamePane)
+                .disabled(!validPaneName)
+        } message: {
+            Text("This changes the pane name on the server for everyone using this session.")
+        }
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
     }
 
@@ -133,6 +148,7 @@ private struct SessionMenuPanel: View {
                 Label("Hosts", systemImage: "chevron.left")
             }
             .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+            .accessibilityIdentifier("session-menu-hosts")
             .accessibilityHint("Goes back to your hosts. This session keeps running.")
         }
         .padding(.leading, Space.xs)
@@ -147,7 +163,7 @@ private struct SessionMenuPanel: View {
                 ForEach(Array(manager.summaries.enumerated()), id: \.element.id) { index, summary in
                     if index > 0 { CardDivider() }
                     SessionMenuRow(summary: summary) {
-                        menu.close(keyboardBack: false)
+                        menu.close(keyboardBack: summary.isOnScreen)
                         manager.show(summary.id)
                     }
                 }
@@ -193,42 +209,98 @@ private struct SessionMenuPanel: View {
         }
     }
 
+    @ViewBuilder private var composeButton: some View {
+        if current.session.state == .running {
+            Button {
+                menu.close(keyboardBack: false)
+                current.controls.composition = TerminalComposition()
+            } label: {
+                Label("Compose", systemImage: "square.and.pencil").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+            .accessibilityHint("Edit locally before inserting text into this terminal")
+        }
+    }
+
     private var newSessionButton: some View {
         Button {
             menu.close(keyboardBack: false)
-            manager.open(current.target.freshLogin, newSession: true)
+            manager.openAnother(from: current)
         } label: {
-            Label("New session", systemImage: "plus.square.on.square").frame(maxWidth: .infinity)
+            Label(current.target.carrierLabel == "rex" ? "Rex panes" : "New session",
+                  systemImage: current.target.carrierLabel == "rex" ? "rectangle.split.2x2" : "plus.square.on.square")
+                .frame(maxWidth: .infinity)
         }
         .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
         .disabled(isFull)
-        .accessibilityHint("Opens another session to the same host")
+        .accessibilityIdentifier(current.target.carrierLabel == "rex" ? "session-menu-rex-panes" : "session-menu-new")
+        .accessibilityHint(current.target.carrierLabel == "rex" ? "Browse, preview or open another pane on this host" :
+                               "Opens another session to the same host")
+    }
+
+    private var validPaneName: Bool {
+        let label = paneName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !label.isEmpty && label != current.session.rexPane?.label && label.unicodeScalars.count <= 128
+    }
+
+    @ViewBuilder private var renameButton: some View {
+        if let pane = current.session.rexPane {
+            Button {
+                paneName = pane.nameForEditing
+                renameError = nil
+                namingPane = true
+            } label: {
+                Label("Rename pane", systemImage: "pencil").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+            .disabled(savingPane)
+        }
+    }
+
+    private func renamePane() {
+        savingPane = true
+        Task { @MainActor in
+            defer { savingPane = false }
+            do {
+                try await current.session.renameRexPane(to: paneName)
+                if manager.visibleID == current.id { menu.close() }
+            } catch {
+                renameError = "Couldn’t rename the pane. Check the name and connection, then try again."
+            }
+        }
     }
 
     private var endButton: some View {
         Button(action: end) {
-            Label(SessionManager.isLive(current) ? "End session" : "Close session", systemImage: "stop.circle")
+            Label(manager.summary(current).closeLabel, systemImage: current.target.carrierLabel == "rex" ? "rectangle.portrait.and.arrow.right" : "stop.circle")
                 .frame(maxWidth: .infinity)
         }
-        .buttonStyle(KeycapButtonStyle(kind: .destructive, compact: true))
+        .buttonStyle(KeycapButtonStyle(kind: current.target.carrierLabel == "rex" ? .secondary : .destructive, compact: true))
     }
 
     private var actions: some View {
         VStack(alignment: .leading, spacing: Space.s) {
             if !compact && manager.sessions.count > 1 {
-                Text(current.title)
+                let context = current.session.rexPane?.chipTitle(host: current.title) ?? current.title
+                Text(verbatim: context)
                     .font(Typeface.mono(12, .semibold, relativeTo: .caption))
                     .foregroundStyle(p.textSecondary.color)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .accessibilityLabel("This session, \(current.title)")
+                    .accessibilityLabel("This session, \(context)")
             }
+            if let renameError { FieldProblem(text: renameError) }
             if compact && !typeSize.isAccessibilitySize {
-                HStack(spacing: Space.s) { findButton; filesButton; forwardsButton; newSessionButton; endButton }
+                HStack(spacing: Space.s) {
+                    findButton; filesButton; composeButton
+                }
+                HStack(spacing: Space.s) {
+                    forwardsButton; newSessionButton; renameButton; endButton
+                }
             } else {
                 AdaptiveStack(spacing: Space.s) { findButton; filesButton }
-                AdaptiveStack(spacing: Space.s) { newSessionButton; forwardsButton }
-                endButton
+                AdaptiveStack(spacing: Space.s) { composeButton; newSessionButton }
+                AdaptiveStack(spacing: Space.s) { renameButton; forwardsButton; endButton }
             }
             if isFull {
                 Text(SessionManager.fullMessage)
@@ -273,8 +345,8 @@ private struct SessionMenuRow: View {
                             Image(systemName: attention.symbol)
                                 .imageScale(.small)
                         }
-                        Text(summary.isOnScreen ? "On screen · " + summary.status : summary.status)
-                            .lineLimit(1)
+                        Text(verbatim: summary.status)
+                            .lineLimit(2).truncationMode(.middle)
                     }
                     .font(.footnote)
                     .foregroundStyle(statusColor)

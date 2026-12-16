@@ -112,6 +112,6 @@ final class BundleForReviewTests: XCTestCase {
         XCTAssertEqual(AppVersion(info: ["CFBundleShortVersionString": "1.2", "CFBundleVersion": "7"]),
                        AppVersion(marketing: "1.2", build: "7"))
         XCTAssertEqual(AppVersion(info: [:]).description, "? (?)")
-        XCTAssertEqual(AppVersion.current, AppVersion(marketing: "1.1", build: "2"))
+        XCTAssertEqual(AppVersion.current, AppVersion(marketing: "1.2", build: "6"))
     }
 }

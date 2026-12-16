@@ -226,6 +226,20 @@ final class PasteGuardTests: XCTestCase {
         XCTAssertTrue(PasteGuard.needsConfirmation("one\ntwo\nthree"))
     }
 
+    func testComposerRemovesOnlyTrailingLineBreaksThenRechecks() {
+        let command = "  printf '%s' café  "
+        for ending in ["", "\n", "\r\n", "\r\r\n\n", "\u{2028}"] {
+            let result = PasteGuard.removingFinalReturns(command + ending)
+            XCTAssertEqual(result, command)
+            XCTAssertFalse(PasteGuard.needsConfirmation(result))
+        }
+        let body = "\n  first\r\nsecond"
+        let result = PasteGuard.removingFinalReturns(body + "\n\n")
+        XCTAssertEqual(result, body)
+        XCTAssertTrue(PasteGuard.needsConfirmation(result))
+        XCTAssertEqual(PasteGuard.removingFinalReturns("\r\n\n"), "")
+    }
+
     func testLinesAndSummary() {
         XCTAssertEqual(PasteGuard.lines("a\nb\n"), ["a", "b"])
         XCTAssertEqual(PasteGuard.lines("a\r\nb\rc"), ["a", "b", "c"])

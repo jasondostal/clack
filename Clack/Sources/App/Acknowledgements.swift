@@ -50,6 +50,10 @@ enum Acknowledgements {
                         copyright: "© 2019-2026 Miguel de Icaza; © 2017-2019 The xterm.js authors; © 2014-2016 SourceLair Private Company; © 2012-2013 Christopher Jeffrey; © 2016 Ryan L McIntyre",
                         licence: .mit, licenceFile: "SwiftTerm-MIT.txt", noticeFile: nil,
                         url: "https://github.com/migueldeicaza/SwiftTerm"),
+        Acknowledgement(package: nil, name: "libghostty-vt", role: "Rex terminal snapshot restoration",
+                        copyright: "© 2024 Mitchell Hashimoto, Ghostty contributors",
+                        licence: .mit, licenceFile: "Ghostty-MIT.txt", noticeFile: nil,
+                        url: "https://github.com/ghostty-org/ghostty"),
         // Vendored in ClackCore/Vendor/swift-nio-ssh (0.15.1 with Clack's changes, listed in
         // its PATCHES.md), so it is not a pin in Package.resolved.
         Acknowledgement(package: nil, name: "SwiftNIO SSH", role: "The SSH protocol (0.15.1, modified by Clack)",

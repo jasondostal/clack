@@ -31,6 +31,9 @@ final class HostStore: ObservableObject {
         self.clock = clock
         if let stored = try? Self.load(from: fileURL) {
             hosts = stored.hosts
+            for entry in stored.rexHosts ?? [] {
+                hosts.insert(entry.host, at: min(max(0, entry.index), hosts.count))
+            }
             meta = Self.byUUID(stored.meta ?? [:])
             tombstones = Self.byUUID(stored.tombstones ?? [:])
         }
@@ -333,7 +336,13 @@ final class HostStore: ObservableObject {
             at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let stored = StoredHosts(version: 2, hosts: hosts,
+        // Clack 1.1 rejects the entire hosts array on an unknown carrier.
+        // Keep it readable if a tester reinstalls the App Store version.
+        let rex = hosts.enumerated().compactMap { index, host in
+            host.carrier == .rex ? RexEntry(index: index, host: host) : nil
+        }
+        let stored = StoredHosts(version: 2, hosts: hosts.filter { $0.carrier != .rex },
+                                 rexHosts: rex.isEmpty ? nil : rex,
                                  meta: Dictionary(uniqueKeysWithValues: meta.map { ($0.key.uuidString, $0.value) }),
                                  tombstones: Dictionary(uniqueKeysWithValues: tombstones.map { ($0.key.uuidString, $0.value) }))
         let data = try encoder.encode(stored)
@@ -350,12 +359,18 @@ final class HostStore: ObservableObject {
         Dictionary(uniqueKeysWithValues: values.compactMap { key, value in UUID(uuidString: key).map { ($0, value) } })
     }
 
+    private struct RexEntry: Codable {
+        let index: Int
+        let host: HostProfile
+    }
+
     /// Version 1 had only `hosts`; version 2 adds the sync bookkeeping, keyed by host id.
     /// (Jump hosts and forwards live in the host records themselves; old files decode
     /// without them.)
     private struct StoredHosts: Codable {
         var version: Int
         var hosts: [HostProfile]
+        var rexHosts: [RexEntry]?
         var meta: [String: Meta]?
         var tombstones: [String: Date]?
     }

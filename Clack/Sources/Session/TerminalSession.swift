@@ -1,5 +1,6 @@
 import Foundation
 import ClackTransport
+import ClackRex
 import UIKit
 
 /// Produces a live transport for a session, given the terminal size at the time.
@@ -45,6 +46,8 @@ final class TerminalSession: ObservableObject {
     }
 
     @Published private(set) var state: State = .idle
+    /// Only true for a failed Rex handshake after SSH authentication.
+    private(set) var rexUnavailable = false
     /// Set while a running session hears nothing from the server (mosh only). The
     /// session is still open and the terminal still usable; nil again on `.live`.
     @Published private(set) var stalledSince: Date?
@@ -83,8 +86,28 @@ final class TerminalSession: ObservableObject {
     /// Type `initialInput` one byte at a time, this many seconds apart (nil = at once).
     private let initialInputInterval: Double?
     private weak var sink: TerminalOutputSink?
-    private var transport: (any TerminalTransport)?
+    private var transport: (any TerminalTransport)? {
+        didSet {
+            let rex = transport as? RexTransport
+            if rexPane != rex?.pane { rexPane = rex?.pane }
+            reportTask?.cancel()
+            reportTask = nil
+            if rexStatus != nil { rexStatus = nil }
+            guard let rex else { return }
+            let updates = rex.statusUpdates
+            reportTask = Task { [weak self, weak rex] in
+                for await report in updates {
+                    guard !Task.isCancelled, let self, let rex, self.transport === rex else { return }
+                    if self.rexStatus != report { self.rexStatus = report }
+                }
+            }
+        }
+    }
+    @Published private(set) var rexPane: RexPane?
+    @Published private(set) var rexStatus: RexProgramStatus?
+    private var reportTask: Task<Void, Never>?
     private var writer: AsyncStream<Write>.Continuation?
+    private var writerTask: Task<Void, Never>?
     private var connectTask: Task<Void, Never>?
     private var size: TerminalSize?
     /// Bumped on every (re)connect so stale tasks from an earlier attempt are ignored.
@@ -141,6 +164,7 @@ final class TerminalSession: ObservableObject {
     }
 
     deinit {
+        reportTask?.cancel()
         if let foregroundObserver { notifications.removeObserver(foregroundObserver) }
     }
 
@@ -274,6 +298,20 @@ final class TerminalSession: ObservableObject {
         connect()
     }
 
+    /// Resolve the folder at the moment Files opens. Bind to this specific
+    /// connection so a later reconnect cannot redirect an in-flight lookup.
+    var locateFilesDirectory: FileBrowserModel.DirectoryLookup? {
+        guard let connection = transport as? RexTransport else { return nil }
+        return { [weak connection] in await connection?.workingDirectory() }
+    }
+
+    func renameRexPane(to name: String) async throws {
+        guard let connection = transport as? RexTransport else { throw TransportError.closed }
+        let updated = try await connection.renamePane(to: name)
+        guard transport === connection else { throw TransportError.closed }
+        rexPane = updated
+    }
+
     /// User ended the session (close button, leaving the screen).
     func disconnect() {
         onUserClose?(state)
@@ -287,8 +325,15 @@ final class TerminalSession: ObservableObject {
         writer?.finish()
         writer = nil
         if let transport {
-            Task { await transport.close() }
+            // Detaching a persistent Rex pane must preserve input the user
+            // just typed, even if it is still waiting in our serial writer.
+            let drain = transport is RexTransport ? writerTask : nil
+            Task {
+                await drain?.value
+                await transport.close()
+            }
         }
+        writerTask = nil
         transport = nil
         attempt += 1
         stalledSince = nil
@@ -423,6 +468,7 @@ final class TerminalSession: ObservableObject {
         let current = attempt
         stalledSince = nil
         lastRunDuration = nil
+        rexUnavailable = false
         state = .connecting
         connectTask = Task { [weak self, factory] in
             do {
@@ -434,6 +480,7 @@ final class TerminalSession: ObservableObject {
                 self.run(transport, attempt: current)
             } catch {
                 guard let self, self.attempt == current else { return }
+                self.rexUnavailable = error is RexUnavailable
                 self.state = .ended(failure: Self.describe(error))
             }
         }
@@ -457,7 +504,7 @@ final class TerminalSession: ObservableObject {
         // Serial writer: one task, awaiting each write before the next.
         let (writes, writer) = AsyncStream.makeStream(of: Write.self, bufferingPolicy: .unbounded)
         self.writer = writer
-        Task {
+        writerTask = Task {
             for await write in writes {
                 do {
                     switch write {
@@ -533,6 +580,7 @@ final class TerminalSession: ObservableObject {
     }
 
     private func finishRun(closedError error: Error?) {
+        writerTask = nil
         writer?.finish()
         writer = nil
         transport = nil

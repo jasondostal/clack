@@ -32,6 +32,25 @@ final class HostStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testRexProfilesPreserveOrderAndLegacyHostList() throws {
+        enum LegacyCarrier: String, Decodable { case ssh, mosh }
+        struct LegacyHost: Decodable { let id: UUID; let carrier: LegacyCarrier }
+        struct LegacyStore: Decodable { let hosts: [LegacyHost] }
+
+        let store = HostStore(directory: directory)
+        let profiles = [Carrier.rex, .ssh, .rex, .mosh, .rex].enumerated().map { i, carrier in
+            HostProfile(name: "Host \(i)", hostname: "example.net", username: "alex",
+                        auth: .password, carrier: carrier)
+        }
+        for profile in profiles { try store.save(profile) }
+        let bytes = try Data(contentsOf: directory.appendingPathComponent("hosts.json"))
+        let legacy = try JSONDecoder().decode(LegacyStore.self, from: bytes)
+        XCTAssertEqual(legacy.hosts.map(\.id), [profiles[1].id, profiles[3].id])
+        XCTAssertEqual(legacy.hosts.map(\.carrier), [.ssh, .mosh])
+        XCTAssertEqual(HostStore(directory: directory).hosts, profiles)
+    }
+
+    @MainActor
     func testEditReplacesAndDeleteRemoves() throws {
         let store = HostStore(directory: directory)
         var host = HostProfile(name: "a", hostname: "a.example.net", username: "alice", auth: .password)

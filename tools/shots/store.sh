@@ -28,13 +28,15 @@ xcrun simctl spawn "$DEVICE" defaults write com.apple.keyboard.preferences DidSh
 xcrun simctl status_bar "$DEVICE" override --time 9:41 --batteryState charged --batteryLevel 100 \
     --wifiBars 3 --cellularBars 4 --operatorName "" >/dev/null 2>&1 || true
 
+CAPTURES=()
 # shot <file name> <palette a|b> <launch args...>
 shot() {
     local name="$1" palette="$2"; shift 2
     xcrun simctl terminate "$DEVICE" "$BUNDLE" >/dev/null 2>&1 || true
-    xcrun simctl launch "$DEVICE" "$BUNDLE" -palette "$palette" "$@" >/dev/null
+    xcrun simctl launch "$DEVICE" "$BUNDLE" -debugSync off -debugNoAutoResume YES -debugSteadyCursor YES -palette "$palette" "$@" >/dev/null
     sleep "$SETTLE"
     xcrun simctl io "$DEVICE" screenshot --type=png "$OUT/$name.png" >/dev/null 2>&1
+    CAPTURES+=("$OUT/$name.png")
     echo "$OUT/$name.png"
 }
 
@@ -46,7 +48,7 @@ shot 01-terminal a -demo YES -debugType 'clear\nls -la\n'
 SETTLE=7 shot 02-predictive-echo a -demo YES -demoEchoDelay 30 -demoPredictFlagged YES -debugType 'echo predicted text'
 # 3. Several sessions: the hosts screen with the open-sessions strip, previews and OPEN pills.
 SETTLE=8 shot 03-sessions a "${OPEN3[@]}" -debugShowSession hosts
-# 4. The session menu: switch, Find, Files, New session, End session.
+# 4. The session menu: switch, Find, Files, Compose, New session, End session.
 SETTLE=10 shot 04-session-menu a "${OPEN3[@]}" -debugShowSession 'build box' -debugSessionMenu YES
 # 5. Find in the scrollback: match count, every match highlighted.
 SETTLE=10 shot 05-find a -demo YES -debugType 'scrollback 3000\n' -debugFind error -debugFindStep 25
@@ -59,7 +61,9 @@ shot 08-host-key a -demo YES -demoHostKey new
 # 9. Keys: the keys panel (placeholder keys; two hosts use the first).
 shot 09-keys a -debugSampleHosts YES -debugSampleKeys YES -debugKeys YES
 # 10. Themes: Settings in Slate, the second theme.
-shot 10-themes b -debugSampleHosts YES -debugSettings YES
+shot 10-themes b -debugSampleHosts YES -debugSettings YES -debugSettingsSection top
 
 xcrun simctl terminate "$DEVICE" "$BUNDLE" >/dev/null 2>&1 || true
 xcrun simctl status_bar "$DEVICE" clear >/dev/null 2>&1 || true
+
+swift "$ROOT/tools/shots/store-png.swift" "${CAPTURES[@]}"

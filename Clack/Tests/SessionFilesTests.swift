@@ -97,6 +97,20 @@ final class SessionFilesTests: XCTestCase {
         XCTAssertNil(SessionFiles.startPath(fromReportedDirectory: "home/u"))
     }
 
+    func testLiveFolderOverridesAnOldReportWithFallbackWhenUnavailable() async {
+        let current = FileBrowserModel(connect: { DemoFileSystem.sample() }, startPath: "/stale")
+        await current.start(locate: { "/home/demo/projects" })
+        XCTAssertEqual(current.path, "/home/demo/projects")
+        XCTAssertNil(current.notice)
+        await current.close()
+
+        let fallback = FileBrowserModel(connect: { DemoFileSystem.sample() }, startPath: "/home/demo/projects")
+        await fallback.start(locate: { nil })
+        XCTAssertEqual(fallback.path, "/home/demo/projects")
+        XCTAssertNil(fallback.notice)
+        await fallback.close()
+    }
+
     func testTheBrowserStartsInTheStartFolderThenFallsBackToHomeWithANotice() async {
         let good = FileBrowserModel(connect: { DemoFileSystem.sample() }, startPath: "/home/demo/projects")
         await good.start()

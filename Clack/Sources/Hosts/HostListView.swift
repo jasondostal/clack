@@ -391,18 +391,24 @@ struct HostListView: View {
 
     private func card(_ host: HostProfile) -> some View {
         let open = sessions.session(for: .host(host))
+        let rex = host.openingWith(.rex)
+        let hasRexTab = sessions.session(for: .host(rex)) != nil
+        let previous = hasRexTab ? nil : activity.lastRexPane[host.id]
         return HostCard(host: host, lastConnected: activity.lastConnected(host.id),
                         reordering: reordering,
                         openSession: open.map(sessions.summary),
                         jumpNote: JumpRouteText.cardNote(for: host, lookup: { hosts.host(id: $0) }),
                         connect: { openSession(.host(host)) },
+                        openWith: { openSession(.host(host.openingWith($0))) },
                         edit: { panel = .editHost(host) },
                         duplicate: { duplicate(host) },
                         delete: { confirmDelete(host) },
                         files: { panel = .files(.host(host)) },
-                        newSession: open == nil ? nil : { openNewSession(.host(host)) },
+                        newSession: open != nil && host.carrier != .rex ? { openNewSession(.host(host)) } : nil,
+                        rexPanes: hasRexTab ? { openNewSession(.host(rex)) } : nil,
+                        returnToPane: previous.map { location in { returnToPane(rex, location) } },
                         endSession: open.map { controller in { confirmEnd(controller) } },
-                        forwards: host.forwards.isEmpty ? nil : { panel = .forwards(host) },
+                        forwards: host.carrier == .rex || host.forwards.isEmpty ? nil : { panel = .forwards(host) },
                         groups: hosts.groupNames,
                         setGroup: { setGroup($0, for: host.id) },
                         newGroup: { panel = .newGroup(host.id) })
@@ -644,7 +650,14 @@ struct HostListView: View {
         .accessibilityElement(children: .contain)
     }
 
-    /// A second session to a host that has one open.
+    /// An explicit return can also use Rex on a host saved for another protocol.
+    private func returnToPane(_ host: HostProfile, _ location: RexLocation) {
+        if sessions.open(.host(host), returnTo: location) == .full {
+            errorTitle = "Too many sessions"
+            errorMessage = SessionManager.fullMessage
+        }
+    }
+
     private func openNewSession(_ target: SessionTarget) {
         if sessions.open(target, newSession: true) == .full { errorTitle = "Too many sessions"; errorMessage = SessionManager.fullMessage }
     }
@@ -751,6 +764,7 @@ struct HostCard: View {
     /// "via bastion" under the address, for a host reached through a jump host.
     var jumpNote: String? = nil
     let connect: () -> Void
+    let openWith: (Carrier) -> Void
     let edit: () -> Void
     let duplicate: () -> Void
     let delete: () -> Void
@@ -758,6 +772,9 @@ struct HostCard: View {
     var files: (() -> Void)? = nil
     /// A second session to this host (offered while one is open).
     var newSession: (() -> Void)? = nil
+    /// Also available for a Rex tab reached through Open with on an SSH or Mosh host.
+    var rexPanes: (() -> Void)? = nil
+    var returnToPane: (() -> Void)? = nil
     /// Ends its open session.
     var endSession: (() -> Void)? = nil
     /// Opens the host's port forwards panel. nil: no item (the host has none).
@@ -804,8 +821,13 @@ struct HostCard: View {
             .accessibilityHint(openSession == nil ? "Connects" : "Returns to its open session")
             .accessibilityAddTraits(.isButton)
             .accessibilityActions {
+                if let rexPanes { Button("Rex panes", action: rexPanes) }
                 if let newSession { Button("New session", action: newSession) }
-                if let endSession { Button(openSession?.isLive == false ? "Close session" : "End session", action: endSession) }
+                if let returnToPane { Button(returnLabel, action: returnToPane) }
+                ForEach(alternatives, id: \.value) { option in
+                    Button("Open with \(option.title)") { openWith(option.value) }
+                }
+                if let endSession { Button(openSession?.closeLabel ?? "End session", action: endSession) }
                 Button("Edit", action: edit)
                 if let files { Button("Files", action: files) }
                 Button("Duplicate", action: duplicate)
@@ -831,9 +853,39 @@ struct HostCard: View {
         var parts = [title, "over " + host.carrier.rawValue, endpoint, authLabel]
         if let openSession { parts.append("session open, " + openSession.status.lowercased()) }
         if let jumpNote { parts.append(jumpNote) }
-        if let command = host.startupCommand { parts.append("runs " + command) }
+        if host.carrier != .rex, let command = host.startupCommand { parts.append("runs " + command) }
         parts.append(LastConnectedText.describe(lastConnected).lowercased())
         return parts.joined(separator: ", ")
+    }
+
+    private var alternatives: [ChoiceTiles<Carrier>.Option] {
+        Carrier.choices.filter { $0.value != host.carrier }
+    }
+
+    private var returnLabel: String {
+        host.carrier == .rex ? "Return to last pane" : "Return to last Rex pane"
+    }
+
+    private var protocolMenu: some View {
+        Menu {
+            Section("This connection only") {
+                ForEach(alternatives, id: \.value) { option in
+                    Button { openWith(option.value) } label: {
+                        Text(verbatim: option.title)
+                        if option.value == .rex {
+                            Text("Experimental")
+                        } else if option.value == .mosh {
+                            Text(host.jumpHostID == nil ? "Requires mosh-server" : "UDP connects directly")
+                        } else {
+                            Text("Plain shell")
+                        }
+                        Image(systemName: option.symbol)
+                    }
+                }
+            }
+        } label: {
+            Label("Open with", systemImage: "arrow.triangle.branch")
+        }
     }
 
     @ViewBuilder private func menuItems(includeConnect: Bool) -> some View {
@@ -844,12 +896,22 @@ struct HostCard: View {
                 Button(action: connect) { Label("Connect", systemImage: "play") }
             }
         }
-        if let newSession {
-            Button(action: newSession) { Label("New session", systemImage: "plus.square.on.square") }
+        if let rexPanes {
+            Button(action: rexPanes) { Label("Rex panes", systemImage: "rectangle.split.2x2") }
         }
+        if let newSession {
+            Button(action: newSession) {
+                Label("New session", systemImage: "plus.square.on.square")
+            }
+        }
+        if let returnToPane {
+            Button(action: returnToPane) { Label(returnLabel, systemImage: "arrow.uturn.forward") }
+        }
+        protocolMenu
         if let endSession {
-            Button(role: .destructive, action: endSession) {
-                Label(openSession?.isLive == false ? "Close session" : "End session", systemImage: "stop.circle")
+            Button(role: host.carrier == .rex ? nil : .destructive, action: endSession) {
+                Label(openSession?.closeLabel ?? "End session",
+                      systemImage: host.carrier == .rex ? "rectangle.portrait.and.arrow.right" : "stop.circle")
             }
             Divider()
         }
@@ -915,7 +977,7 @@ struct HostCard: View {
                     .lineLimit(1)
                     .padding(.top, Space.xxs)
             }
-            if let command = host.startupCommand {
+            if host.carrier != .rex, let command = host.startupCommand {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text("$").foregroundStyle(p.accent.color)
                     Text(command).foregroundStyle(p.textSecondary.color)

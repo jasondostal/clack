@@ -12,6 +12,7 @@ let package = Package(
         // Mosh (UDP state-sync) implementation of the contract, bootstrapped over SSH.
         // Independent implementation: no mosh code, no third-party dependencies.
         .library(name: "ClackMosh", targets: ["ClackMosh"]),
+        .library(name: "ClackRex", targets: ["ClackRex"]),
         // SFTP v3 file access over an SSH `sftp` subsystem channel. Our own client.
         .library(name: "ClackSFTP", targets: ["ClackSFTP"]),
         .executable(name: "clack-cli", targets: ["clack-cli"]),
@@ -43,6 +44,21 @@ let package = Package(
         // AES from CommonCrypto, zlib and Network.framework from the OS. SwiftTerm (headless)
         // holds the client's copies of the server screen for diff bases and predictions.
         .target(name: "ClackMosh", dependencies: ["ClackTransport", "ClackSSH", .product(name: "SwiftTerm", package: "SwiftTerm")]),
+        .binaryTarget(
+            name: "GhosttyVt",
+            url: "https://release.files.ghostty.org/libghostty-vt/1.1.0/ghostty-vt-1.1.0.xcframework.zip",
+            checksum: "b5f38b438b152a9814ecb17b97b8303e61a56533613034f4486af4395def236a"
+        ),
+        .target(name: "ClackRex", dependencies: [
+            "ClackTransport", "ClackSSH",
+            "GhosttyVt",
+            .product(name: "NIOCore", package: "swift-nio"),
+            .product(name: "NIOHTTP1", package: "swift-nio"),
+            .product(name: "NIOWebSocket", package: "swift-nio"),
+        ]),
+        .testTarget(name: "ClackRexTests", dependencies: [
+            "ClackRex", .product(name: "SwiftTerm", package: "SwiftTerm"),
+        ], resources: [.copy("Fixtures")]),
         .target(name: "ClackSFTP", dependencies: ["ClackTransport", "ClackSSH"]),
         .executableTarget(name: "clack-cli", dependencies: ["ClackSSH", "ClackSFTP"]),
         .testTarget(name: "ClackTransportTests", dependencies: ["ClackTransport"]),

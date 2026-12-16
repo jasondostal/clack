@@ -1,3 +1,4 @@
+@testable import ClackRex
 import ClackTransport
 import XCTest
 @testable import Clack
@@ -32,7 +33,7 @@ private final class SessionCarriers: @unchecked Sendable {
             }
             return transport
         }
-        return CarrierConnectors(ssh: connect, mosh: connect)
+        return CarrierConnectors(ssh: connect, mosh: connect, rex: { _ in connect })
     }
 }
 
@@ -126,6 +127,133 @@ final class SessionManagerTests: XCTestCase {
         XCTAssertEqual(manager.visibleID, first.id)
         XCTAssertEqual(carriers.calls.count, 1, "no second login")
         XCTAssertFalse(first.terminal.isClosed)
+    }
+
+    func testOpenWithReusesTheLoginNotCommandsOrForwarding() {
+        var saved = box
+        saved.carrier = .rex
+        saved.auth = .key(id: UUID())
+        saved.agentForwarding = AgentForwarding(isEnabled: true)
+        saved.forwards = [PortForward(localPort: 8080, destinationHost: "localhost", destinationPort: 80)]
+        saved.jumpHostID = UUID()
+        for choice in [Carrier.ssh, .mosh] {
+            let one = saved.openingWith(choice)
+            XCTAssertEqual(one.carrier, choice)
+            XCTAssertEqual(one.id, saved.id)
+            XCTAssertEqual(one.auth, saved.auth)
+            XCTAssertEqual(one.jumpHostID, saved.jumpHostID)
+            XCTAssertNil(one.startupCommand)
+            XCTAssertEqual(one.agentForwarding, .off)
+            XCTAssertTrue(one.forwards.isEmpty)
+        }
+        XCTAssertEqual(saved.openingWith(.rex), saved)
+        XCTAssertEqual(SessionTarget.host(saved).rexSetupShell, .host(saved.openingWith(.ssh)))
+        XCTAssertEqual(SessionTarget.quick(saved).rexSetupShell, .quick(saved.openingWith(.ssh)))
+        XCTAssertNil(SessionTarget.host(box).rexSetupShell)
+        XCTAssertNil(SessionTarget.demo.rexSetupShell)
+        XCTAssertNotNil(saved.startupCommand)
+        XCTAssertTrue(saved.agentForwarding.isEnabled)
+        XCTAssertEqual(saved.forwards.count, 1)
+    }
+
+    func testOpenWithKeepsTheDefaultAndAllThreeConnectionsSeparate() async throws {
+        var saved = box
+        saved.carrier = .mosh
+        let mosh = try await openRunning(.host(saved))
+        let rex = try await openRunning(.host(saved.openingWith(.rex)))
+        let ssh = try await openRunning(.host(saved.openingWith(.ssh)))
+        XCTAssertEqual(manager.sessions.count, 3)
+        XCTAssertEqual(manager.sessions.map(\.title), ["box", "box", "box"])
+        XCTAssertEqual(manager.title(for: .host(saved.openingWith(.ssh))), "box 2")
+        XCTAssertEqual(manager.open(.host(saved)), .returned(mosh.id))
+        XCTAssertEqual(manager.open(.host(saved.openingWith(.ssh))), .returned(ssh.id))
+        XCTAssertEqual(manager.open(.host(saved.openingWith(.rex))), .returned(rex.id))
+        XCTAssertEqual(carriers.calls.map { $0.host.carrier }, [.mosh, .rex, .ssh])
+        XCTAssertEqual(carriers.calls.map { $0.host.startupCommand }, [saved.startupCommand, nil, nil])
+        XCTAssertEqual(manager.sessions.map { $0.session.state }, [.running, .running, .running])
+    }
+
+    func testEditingASavedHostCannotSilentlyReturnToAnOldProtocolOrAccount() async throws {
+        let first = try await openRunning(.host(box))
+        var edited = box
+        edited.name = "new name"
+        XCTAssertEqual(manager.session(for: .host(edited))?.id, first.id)
+        edited.carrier = .rex
+        XCTAssertNil(manager.session(for: .host(edited)))
+        let second = try await openRunning(.host(edited))
+        XCTAssertEqual(manager.session(for: .host(edited))?.id, second.id)
+        XCTAssertEqual(first.session.state, .running)
+        edited.username = "somebody-else"
+        XCTAssertNil(manager.session(for: .host(edited)))
+        edited = box
+        edited.hostname = "another.example"
+        XCTAssertNil(manager.session(for: .host(edited)))
+        edited = box
+        edited.jumpHostID = UUID()
+        XCTAssertNil(manager.session(for: .host(edited)))
+    }
+
+    func testCancellingASecondLoginReturnsToTheOriginalTerminal() async throws {
+        var host = box
+        host.carrier = .rex
+        let first = try await openRunning(.host(host))
+        guard case .opened(let id) = manager.open(.host(host), newSession: true),
+              let second = manager.controller(id) else { return XCTFail() }
+        XCTAssertEqual(manager.visibleID, second.id)
+        manager.cancelOpening(second)
+        XCTAssertEqual(manager.visibleID, first.id)
+        XCTAssertEqual(manager.sessions.count, 1)
+        XCTAssertEqual(first.session.state, .running)
+    }
+
+    func testRexPanesFromMoshProfileStartsFreshAndIgnoresDuplicateTaps() async throws {
+        var saved = box
+        saved.carrier = .mosh
+        let mosh = try await openRunning(.host(saved))
+        let active = try await openRunning(.host(saved.openingWith(.rex)))
+        active.rex.previous = RexPane(sessionID: "session:" + UUID().uuidString, session: "Lab",
+                                      window: "Review", id: "block:" + UUID().uuidString,
+                                      label: "shell", owner: "phone")
+        guard case .opened(let id) = manager.openAnother(from: active),
+              let picker = manager.controller(id) else { return XCTFail("Missing fresh picker") }
+        XCTAssertEqual(picker.target, active.target)
+        XCTAssertNil(picker.rex.previous)
+        XCTAssertNil(picker.rex.returnTo)
+        XCTAssertEqual(manager.origin(of: picker)?.id, active.id)
+        XCTAssertNil(manager.openAnother(from: active))
+        XCTAssertEqual(manager.sessions.count, 3)
+        manager.cancelOpening(picker)
+        XCTAssertEqual(manager.visibleID, active.id)
+        XCTAssertEqual(manager.sessions.map(\.id), [mosh.id, active.id])
+        XCTAssertEqual(manager.sessions.map { $0.session.state }, [.running, .running])
+        XCTAssertEqual(manager.open(.host(saved)), .returned(mosh.id))
+    }
+
+    func testRexPanesKeepsQuickConnectAndForgetsOriginAfterAttaching() async throws {
+        let target = SessionTarget.quick(box.openingWith(.rex))
+        let first = try await openRunning(target)
+        guard case .opened(let id) = manager.openAnother(from: first),
+              let picker = manager.controller(id) else { return XCTFail("No picker") }
+        XCTAssertEqual(picker.target, target)
+        XCTAssertEqual(manager.origin(of: picker)?.id, first.id)
+        picker.session.terminalResized(size)
+        try await waitUntil("second terminal") { picker.session.state == .running }
+        XCTAssertNil(manager.origin(of: picker))
+        manager.leave()
+        XCTAssertNil(manager.openAnother(from: first))
+        XCTAssertNil(manager.visibleID)
+    }
+
+    func testRexPanesAtCapacityLeavesTheActiveTerminalAlone() async throws {
+        let active = try await openRunning(.host(box.openingWith(.rex)))
+        for _ in 1..<SessionManager.limit {
+            guard case .opened = manager.open(.demo, newSession: true, show: false) else { return XCTFail() }
+        }
+        XCTAssertEqual(manager.openAnother(from: active), .full)
+        XCTAssertEqual(manager.sessions.count, SessionManager.limit)
+        XCTAssertEqual(manager.visibleID, active.id)
+        XCTAssertEqual(active.session.state, .running)
+        XCTAssertFalse(active.terminal.isClosed)
     }
 
     func testASecondSessionToTheSameHostIsExplicitAndNumbered() async throws {
@@ -291,6 +419,39 @@ final class SessionManagerTests: XCTestCase {
     }
 
     // MARK: Background
+
+    func testRexBackgroundAndDetachLeaveTheRemoteShellRunning() async throws {
+        var host = box
+        host.carrier = .rex
+        let session = try await openRunning(.host(host))
+        XCTAssertTrue(manager.needsBackgroundGrace)
+        XCTAssertEqual(session.target.carrierLabel, "rex")
+        let dialog = SessionManager.endConfirmation(for: session) {}
+        XCTAssertEqual(dialog.confirmTitle, "Detach")
+        XCTAssertFalse(dialog.destructive)
+        manager.backgroundGraceEnded()
+        XCTAssertEqual(session.session.state, .ended(failure: nil))
+        XCTAssertNotNil(session.closedInBackground)
+        session.reconnect()
+        try await waitUntil { session.session.state == .running }
+        XCTAssertEqual(carriers.calls.map { $0.host.carrier }, [.rex, .rex])
+        manager.end(session.id)
+    }
+
+    func testCancelledRexPickerDismissesAndDoesNotConsumeNextChoice() async throws {
+        let picker = RexPrompter()
+        let browser = RexBrowser(sessions: [], reload: { [] }, preview: { _ in "" })
+        let task = Task { try await picker.choose(browser) }
+        try await waitUntil { picker.request != nil }
+        task.cancel()
+        do { _ = try await task.value; XCTFail("Cancelled picker returned a pane") }
+        catch { XCTAssertTrue(error is CancellationError) }
+        XCTAssertNil(picker.request)
+        let second = Task { try await picker.choose(browser) }
+        try await waitUntil { picker.request != nil }
+        picker.answer(.create("dev"))
+        guard case .create("dev") = try await second.value else { return XCTFail("Lost selection") }
+    }
 
     func testBackgroundGraceEndingClosesSSHHonestlyAndReconnectReusesTheTypedSecret() async throws {
         credentials = InMemoryCredentials()

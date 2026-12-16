@@ -1,3 +1,4 @@
+import ClackRex
 import SwiftUI
 
 /// The terminal: full screen, a quiet session bar, and cards for connecting and for
@@ -10,12 +11,14 @@ struct TerminalScreen: View {
     /// The terminal's handle (paste, links, the pinch readout, keyboard): `terminal.controls`.
     /// Find and remote copy are `terminal.find` and `terminal.remoteCopy`.
     @ObservedObject var controls: TerminalControls
-    /// Shown in the bar: "ssh", "mosh", "demo".
+    /// Shown in the bar: "ssh", "mosh", "rex", "demo".
     var carrierLabel: String?
     /// user@host:port, under the title on the cards.
     var endpoint: String? = nil
     /// Connect steps, when the session's factory reports them.
     var progress: ConnectProgress? = nil
+    var rex: RexPrompter? = nil
+    private var lastPane: RexPane? { rex?.previous }
     /// False while something modal (e.g. a host key question) is over the terminal.
     var inputEnabled = true
     /// The buttons of the card shown when a suspended session can't be resumed.
@@ -28,11 +31,15 @@ struct TerminalScreen: View {
     var onMenu: () -> Void = {}
     /// Return to Hosts without ending the session.
     var onHosts: (() -> Void)? = nil
+    /// Browse other Rex panes while this terminal stays connected.
+    var onRexPanes: (() -> Void)? = nil
     /// Opens Files for this session, given the terminal's working directory (OSC 7).
     /// nil: no Files key.
     var onFiles: ((_ workingDirectory: String?) -> Void)? = nil
     /// A swipe along the bar: the next (true) or previous open session.
     var onSwipe: ((_ forward: Bool) -> Void)? = nil
+    /// A separate shell to diagnose Rex startup. Never run a remote command.
+    var openSSH: (() -> Void)? = nil
     /// The session is over and the user is done with it (Cancel while connecting, Close
     /// on the ended card).
     var onClose: () -> Void
@@ -49,12 +56,40 @@ struct TerminalScreen: View {
     private var hideKeyInRow: Bool { KeyRowVariant.current == .hideKeyInRow }
 
     private var wantsKeyboard: Bool {
-        guard inputEnabled else { return false }
+        guard inputEnabled, controls.composition == nil else { return false }
         if case .ended = session.state { return false }
         return true
     }
 
     private var health: LinkHealth.State { LinkHealth.state(of: session) }
+
+    private var displayTitle: String {
+        (session.rexPane ?? lastPane)?.chipTitle(host: session.title) ?? session.title
+    }
+
+    private var retryDraft: ((String) -> Void)? {
+        guard let rex, let lastPane, RexLocation(lastPane) != nil else { return nil }
+        return { text in rex.keepForRetry(text) }
+    }
+
+    private func editorDismissed() {
+        let returnFocus = controls.keyboardLent
+        controls.keyboardLent = false
+        if rex?.retryingDraft == true {
+            session.reconnect()
+        } else if returnFocus, session.state == .running {
+            controls.restoreKeyboard()
+        }
+    }
+
+    private func recoverDraft(_ state: TerminalSession.State) {
+        guard let rex, rex.retryingDraft else { return }
+        switch state {
+        case .running, .ended:
+            controls.composition = rex.recoverDraft(for: session.rexPane ?? lastPane)
+        default: break
+        }
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -76,6 +111,13 @@ struct TerminalScreen: View {
         .persistentSystemOverlays(.hidden)
         .animation(Motion.animation(reduceMotion: reduceMotion), value: session.state)
         .confirmationPanel($confirmation)
+        .sheet(item: $controls.composition, onDismiss: editorDismissed) { draft in
+            TerminalComposer(draft: draft, title: displayTitle, session: session, controls: controls,
+                             retry: retryDraft)
+                .environment(\.palette, p)
+                .presentationBackground(p.canvas.color)
+        }
+        .onReceive(session.$state, perform: recoverDraft)
         .linkCard($controls.pendingLink) { [remoteCopy = terminal.remoteCopy] _ in remoteCopy.linkCopied() }
         .snippetPanel(snippetPicker, controls: controls, session: session)
         .findDebugState(terminal.find, session: session)
@@ -93,17 +135,12 @@ struct TerminalScreen: View {
     // MARK: Paste and links
 
     private func pasteConfirmation(_ text: String) -> ConfirmationRequest {
-        let bracketed = controls.bracketedPaste
-        return ConfirmationRequest(
-            title: "Paste " + (PasteGuard.lines(text).count == 1 ? "one line with Return?" : "\(PasteGuard.lines(text).count) lines?"),
-            message: bracketed
-                ? "The program asked for bracketed paste, so a shell holds it as one edit until you press return."
-                : "Each line can run as a command the moment it arrives. Check it first.",
-            detailCaption: PasteGuard.summary(text),
-            detail: PasteGuard.preview(text),
-            detailLineLimit: 1,
-            confirmTitle: "Paste", confirmSymbol: "doc.on.clipboard",
-            confirm: { [controls] in controls.sendPaste(text) })
+        PasteGuard.confirmation(text, bracketed: controls.bracketedPaste, edit: { [controls] in
+            controls.keyboardLent = controls.view?.isFirstResponder == true
+            controls.composition = TerminalComposition(text: text)
+        }, confirm: { [controls, session] in
+            if session.state == .running { controls.sendPaste(text) }
+        })
     }
 
     /// "15 pt · 80 × 24" while pinching, then gone.
@@ -133,19 +170,39 @@ struct TerminalScreen: View {
 
     // MARK: Bar
 
+    /// Keep both the local host and the pane legible beside the picker key.
+    /// In portrait they can fit on two lines within the existing bar height.
+    @ViewBuilder private var chipName: some View {
+        if onRexPanes != nil, let detail = session.rexPane?.chipDetail(host: session.title) {
+            ViewThatFits(in: .horizontal) {
+                Text(verbatim: displayTitle).fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(verbatim: session.title)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(p.textSecondary.color)
+                    Text(verbatim: detail)
+                        .allowsTightening(true)
+                        .minimumScaleFactor(0.85)
+                }
+            }
+        } else {
+            Text(verbatim: displayTitle)
+        }
+    }
+
     /// The session chip: link health, the session's name (truncating) and a chevron, on a
     /// raised capsule; a numbered badge when other sessions need the user. Opens the
     /// session menu (switch, hosts, Files, new session, end).
     private var sessionChip: some View {
         Button(action: onMenu) {
-            HStack(spacing: 5) {
+            HStack(spacing: onRexPanes == nil ? 5 : 4) {
                 LinkHealthGlyph(state: health)
                     .fixedSize()
-                Text(session.title)
+                chipName
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(p.text.color)
                     .lineLimit(1)
-                    .truncationMode(.tail)
+                    .truncationMode(.middle)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(p.textSecondary.color)
@@ -153,7 +210,7 @@ struct TerminalScreen: View {
             }
             .padding(.leading, 6)
             .padding(.trailing, 8)
-            .frame(height: 28)
+            .frame(height: onRexPanes == nil ? 28 : 34)
             .background(Capsule().fill(p.surface.color))
             .overlay(Capsule().strokeBorder(p.stroke.color, lineWidth: 1))
             // On the corner, like a notification badge, so the name keeps its room.
@@ -168,15 +225,44 @@ struct TerminalScreen: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PressDimStyle())
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel(chipLabel)
+        .accessibilityIdentifier("session-chip")
         .accessibilityHint("Switch sessions, go back to your hosts, Files, or end this session")
         .accessibilityAddTraits(.isButton)
+    }
+
+    /// A labelled key occupies the old carrier badge's place even when
+    /// the name is long. The whole key is a target, including its padding.
+    private func rexPanesKey(width: CGFloat, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: Space.xs) {
+                if width >= 460 {
+                    Image(systemName: "rectangle.split.2x2")
+                }
+                Text(width < 390 ? "Panes" : "Rex panes")
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(p.accent.color)
+            .padding(.horizontal, Space.s)
+            .frame(minWidth: 44, minHeight: 28)
+            .background(Capsule().fill(p.accent.color.opacity(0.12)))
+            .fixedSize()
+            .frame(height: verticalSizeClass == .compact ? 40 : 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressDimStyle())
+        .disabled(!inputEnabled)
+        .accessibilityHidden(!inputEnabled)
+        .accessibilityIdentifier("rex-panes")
+        .accessibilityLabel("Rex panes")
+        .accessibilityHint("Choose a session or preview a pane on \(session.title). This pane stays connected.")
     }
 
     private var chipLabel: String {
         var label = session.title + ", " + health.spoken
         if let carrierLabel { label += ", over " + carrierLabel }
+        if let pane = session.rexPane ?? lastPane { label += ", " + pane.breadcrumb }
+        if let report = session.rexStatus { label += ", " + report.summary }
         if othersNeedingAttention > 0 {
             label += othersNeedingAttention == 1 ? ", another session needs you"
                                                  : ", \(othersNeedingAttention) other sessions need you"
@@ -195,6 +281,7 @@ struct TerminalScreen: View {
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Hosts")
+            .accessibilityHidden(!inputEnabled)
             .accessibilityHint("Goes back to your hosts. This session keeps running.")
         }
     }
@@ -247,7 +334,7 @@ struct TerminalScreen: View {
     }
 
     @ViewBuilder private var carrierBadge: some View {
-        if let carrierLabel {
+        if let carrierLabel, carrierLabel != "demo" {
             CarrierBadge(label: carrierLabel)
         }
     }
@@ -290,8 +377,21 @@ struct TerminalScreen: View {
     private func bar(width: CGFloat, compact: Bool) -> some View {
         HStack(spacing: 0) {
             hostsButton
-            sessionChip
-            if width > 500 { carrierBadge.padding(.leading, Space.s) }
+            if let onRexPanes {
+                HStack(spacing: Space.s) {
+                    sessionChip
+                    rexPanesKey(width: width, action: onRexPanes)
+                }
+            } else {
+                // Show the carrier when it fits beside the name and tools.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Space.s) {
+                        sessionChip.fixedSize(horizontal: true, vertical: false)
+                        carrierBadge.accessibilityHidden(true)
+                    }
+                    sessionChip
+                }
+            }
             Spacer(minLength: Space.xs)
             if width >= 370 || !session.offersPredictions { filesButton }
             snippetsKey()
@@ -301,7 +401,9 @@ struct TerminalScreen: View {
         }
         .padding(.trailing, Space.xs)
         .frame(height: compact ? 40 : 44)
-        .contentShape(Rectangle())
+        // Keep empty space swipeable without assigning the entire toolbar
+        // as the accessibility frame of every button in it.
+        .background { Color.clear.contentShape(Rectangle()) }
         .simultaneousGesture(barSwipe)
         .dynamicTypeSize(...DynamicTypeSize.large)
         .background(p.terminal.background.color.ignoresSafeArea(edges: [.top, .horizontal]))
@@ -376,8 +478,8 @@ struct TerminalScreen: View {
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         case .ended(let failure):
-            EndedCard(title: session.title, endpoint: endpoint, failure: failure, note: endedNote,
-                      ran: session.lastRunDuration,
+            EndedCard(title: displayTitle, endpoint: endpoint, failure: failure, note: endedNote,
+                      ran: session.lastRunDuration, openSSH: session.rexUnavailable ? openSSH : nil,
                       reconnect: { session.reconnect() }, back: onClose)
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
         }
@@ -483,18 +585,31 @@ private struct ConnectingCard: View {
     @Environment(\.palette) private var p
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.l) {
-            CardTitle(title: title, endpoint: endpoint, carrier: carrier)
-            VStack(alignment: .leading, spacing: Space.m) {
-                ForEach(ConnectStep.allCases, id: \.self) { step in
-                    stepRow(step)
+        // With the keyboard up in landscape or at larger text sizes, the
+        // active step and Cancel must still fit above it.
+        ViewThatFits(in: .vertical) {
+            VStack(alignment: .leading, spacing: Space.l) {
+                CardTitle(title: title, endpoint: endpoint, carrier: carrier)
+                VStack(alignment: .leading, spacing: Space.m) {
+                    ForEach(ConnectStep.allCases, id: \.self) { step in
+                        stepRow(step)
+                    }
                 }
+                .accessibilityElement(children: .combine)
+                Button(action: cancel) { Text("Cancel").frame(maxWidth: .infinity) }
+                    .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
             }
-            .accessibilityElement(children: .combine)
-            Button(action: cancel) { Text("Cancel").frame(maxWidth: .infinity) }
-                .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+            .padding(Space.xl)
+            .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: Space.s) {
+                stepRow(progress.step)
+                Button("Cancel", action: cancel)
+                    .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+                    .fixedSize()
+            }
+            .padding(Space.m)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         }
-        .padding(Space.xl)
         .frame(maxWidth: 400)
         .background(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).fill(p.surface.color))
         .overlay(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).strokeBorder(p.stroke.color, lineWidth: 1))
@@ -519,6 +634,7 @@ private struct ConnectingCard: View {
                 }
             }
             .font(.body)
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
             .frame(width: 22, height: 22)
             Text(step.title(carrier: carrier))
                 .font(.subheadline.weight(active ? .semibold : .regular))
@@ -565,6 +681,11 @@ struct EndedNote: Equatable {
     var message: String
     var symbol: String
 
+    static let rexDetached = EndedNote(
+        title: "Detached in the background",
+        message: "Clack disconnected when iOS paused the app. Rex keeps your shell running. Reconnect to return to the same pane if it’s available.",
+        symbol: "moon.zzz")
+
     /// An SSH session closed by the app as iOS was about to suspend it.
     static let closedInBackground = EndedNote(
         title: "Closed in the background",
@@ -581,12 +702,13 @@ private struct EndedCard: View {
     let failure: String?
     var note: EndedNote? = nil
     let ran: TimeInterval?
+    let openSSH: (() -> Void)?
     let reconnect: () -> Void
     let back: () -> Void
 
     private var endedTitle: some View {
         Label {
-            Text(note?.title ?? (failure == nil ? "Session ended" : "Connection failed"))
+            Text(note?.title ?? (openSSH != nil ? "Rex didn’t answer" : failure == nil ? "Session ended" : "Connection failed"))
         } icon: {
             if let note {
                 Image(systemName: note.symbol).foregroundStyle(p.textSecondary.color)
@@ -612,53 +734,66 @@ private struct EndedCard: View {
         // At the bottom, lightly dimmed, so the session's last output stays readable.
         ZStack(alignment: .bottom) {
             Color.black.opacity(0.35)
-            VStack(alignment: .leading, spacing: Space.l) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: Space.s) { endedTitle; Spacer(minLength: 0); ranText }
-                    VStack(alignment: .leading, spacing: Space.xs) { endedTitle; ranText }
-                }
-                Text(endpoint.map { title + "  ·  " + $0 } ?? title)
-                    .font(Typeface.mono(13, relativeTo: .footnote))
-                    .foregroundStyle(p.textSecondary.color)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                if let note {
-                    Text(note.message)
-                        .font(.footnote)
-                        .foregroundStyle(p.text.color)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(Space.m)
-                        .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(p.canvas.color))
-                } else if let failure {
-                    Text(failure)
-                        .font(Typeface.mono(13, relativeTo: .footnote))
-                        .foregroundStyle(p.text.color)
-                        .lineLimit(10)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(Space.m)
-                        .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(p.canvas.color))
-                }
-                AdaptiveStack {
-                    // Close: the session is over, so it leaves the open sessions too.
-                    Button(action: back) {
-                        Label("Close", systemImage: "xmark").frame(maxWidth: .infinity)
+            GeometryReader { geometry in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Space.l) {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .firstTextBaseline, spacing: Space.s) { endedTitle; Spacer(minLength: 0); ranText }
+                            VStack(alignment: .leading, spacing: Space.xs) { endedTitle; ranText }
+                        }
+                        Text(endpoint.map { title + "  ·  " + $0 } ?? title)
+                            .font(Typeface.mono(13, relativeTo: .footnote))
+                            .foregroundStyle(p.textSecondary.color)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if let note {
+                            Text(note.message)
+                                .font(.footnote)
+                                .foregroundStyle(p.text.color)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(Space.m)
+                                .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(p.canvas.color))
+                        } else if let failure {
+                            Text(failure)
+                                .font(Typeface.mono(13, relativeTo: .footnote))
+                                .foregroundStyle(p.text.color)
+                                .lineLimit(10)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(Space.m)
+                                .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(p.canvas.color))
+                        }
+                        if let openSSH {
+                            Button(action: openSSH) {
+                                Label("Open SSH shell", systemImage: "terminal").frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(KeycapButtonStyle(kind: .secondary, compact: true))
+                            .accessibilityHint("Opens a separate shell without a startup command or forwarding")
+                        }
+                        AdaptiveStack {
+                            // Close: the session is over, so it leaves the open sessions too.
+                            Button(action: back) {
+                                Label("Close", systemImage: "xmark").frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(KeycapButtonStyle(kind: .secondary))
+                            .accessibilityHint("Closes this ended session and goes back to your hosts")
+                            Button(action: reconnect) {
+                                Label("Reconnect", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(KeycapButtonStyle(kind: .primary))
+                        }
                     }
-                    .buttonStyle(KeycapButtonStyle(kind: .secondary))
-                    .accessibilityHint("Closes this ended session and goes back to your hosts")
-                    Button(action: reconnect) {
-                        Label("Reconnect", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(KeycapButtonStyle(kind: .primary))
+                    .padding(Space.xl)
+                    .frame(maxWidth: 440)
+                    .background(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).fill(p.surface.color))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).strokeBorder(p.stroke.color, lineWidth: 1))
+                    .padding(.horizontal, Space.gutter)
+                    .padding(.bottom, Space.gutter)
+                    .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .bottom)
                 }
+                .scrollBounceBehavior(.basedOnSize)
             }
-            .padding(Space.xl)
-            .frame(maxWidth: 440)
-            .background(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).fill(p.surface.color))
-            .overlay(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).strokeBorder(p.stroke.color, lineWidth: 1))
-            .padding(.horizontal, Space.gutter)
-            .padding(.bottom, Space.gutter)
         }
     }
 }

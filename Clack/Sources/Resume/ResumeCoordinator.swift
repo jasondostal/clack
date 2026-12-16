@@ -230,10 +230,17 @@ final class ResumeCoordinator: ObservableObject {
         guard !jobs.isEmpty else { return }
         let storage = self.storage
         let done = DispatchSemaphore(value: 0)
-        Task.detached {
-            for job in jobs {
-                guard let ticket = try? await job.transport.suspendForResume() else { continue }
-                try? storage.save(job.make(ticket))
+        // UIKit is synchronously waiting for this final save. Give it
+        // foreground priority and let each transport freeze independently,
+        // so one slow session cannot consume the whole deadline.
+        Task.detached(priority: .userInitiated) { [jobs] in
+            await withTaskGroup(of: Void.self) { group in
+                for job in jobs {
+                    group.addTask {
+                        guard let ticket = try? await job.transport.suspendForResume() else { return }
+                        try? storage.save(job.make(ticket))
+                    }
+                }
             }
             done.signal()
         }

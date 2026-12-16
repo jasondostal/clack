@@ -2,6 +2,7 @@ import ClackTransport
 import Combine
 import XCTest
 @testable import Clack
+@testable import ClackRex
 
 // iCloud sync: the merge rules on their own, then whole devices (HostStore,
 // KnownHostsStore, settings, CloudSync) exchanging changes through a fake iCloud.
@@ -446,6 +447,36 @@ final class TwoDeviceSyncTests: XCTestCase {
         XCTAssertEqual(Set(a.names), ["one", "two"])
         XCTAssertEqual(a.names, b.names, "same order on both")
         XCTAssertEqual(cloud.values.keys.filter { $0.hasPrefix(SyncKeys.hostPrefix) }.count, 2, "one key per host")
+    }
+
+    func testRexProfileSyncsAlongsideSSHAndMoshButActivityStaysLocal() throws {
+        let a = makeDevice(), b = makeDevice()
+        var project = host("project")
+        project.carrier = .rex
+        var roaming = host("roaming")
+        roaming.carrier = .mosh
+        let profiles = [host("shell"), project, roaming]
+        for profile in profiles { try a.hosts.save(profile) }
+        let pane = RexPane(sessionID: "session:" + UUID().uuidString, session: "private", window: "Editor",
+                           id: "block:" + UUID().uuidString, label: "review")
+        let activity = HostActivityStore(directory: a.directory)
+        activity.markConnected(project.id, rexPane: pane)
+        exchange()
+        XCTAssertEqual(b.hosts.hosts, profiles)
+        XCTAssertEqual(HostStore(directory: b.directory).hosts, profiles)
+        XCTAssertTrue(HostActivityStore(directory: b.directory).lastRexPane.isEmpty)
+        let value = try XCTUnwrap(cloud.values[SyncKeys.host(project.id)])
+        let record = try XCTUnwrap(SyncCoding.decode(HostRecord.self, from: value))
+        XCTAssertEqual(record.host, project)
+        let json = String(decoding: value, as: UTF8.self)
+        for part in ["private", "Editor", "review", String(pane.id.dropFirst(6)), String(pane.sessionID.dropFirst(8))] {
+            XCTAssertFalse(json.localizedCaseInsensitiveContains(part))
+        }
+        a.sync.onRemoteHostDelete = { activity.forget($0) }
+        try b.hosts.delete(id: project.id)
+        exchange()
+        XCTAssertEqual(a.names, ["shell", "roaming"])
+        XCTAssertTrue(HostActivityStore(directory: a.directory).lastRexPane.isEmpty)
     }
 
     func testEditAndDeleteReachTheOtherDevice() throws {

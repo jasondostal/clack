@@ -351,7 +351,7 @@ struct ConnectionChoice<Value: Hashable>: View {
 
 // MARK: Badges
 
-/// ssh / mosh, as a small keycap legend.
+/// Carrier name as a small keycap legend.
 struct CarrierBadge: View {
     let label: String
 
@@ -656,6 +656,7 @@ struct ConfirmationRequest: Identifiable {
     var confirmSymbol: String? = nil
     var destructive = false
     var cancelTitle = "Cancel"
+    var edit: (() -> Void)? = nil
     var confirm: () -> Void
 }
 
@@ -682,6 +683,15 @@ struct ConfirmationCard: View {
             if !request.detail.isEmpty {
                 MonoBlock(caption: request.detailCaption, lines: request.detail, lineLimit: request.detailLineLimit)
             }
+            if let edit = request.edit {
+                Button {
+                    dismiss()
+                    edit()
+                } label: {
+                    Label("Edit paste", systemImage: "square.and.pencil").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(KeycapButtonStyle(kind: .secondary))
+            }
             AdaptiveStack {
                 Button(action: dismiss) { Text(request.cancelTitle).frame(maxWidth: .infinity) }
                     .buttonStyle(KeycapButtonStyle(kind: .secondary))
@@ -699,6 +709,7 @@ struct ConfirmationCard: View {
                     .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(KeycapButtonStyle(kind: request.destructive ? .destructive : .primary))
+                .accessibilityIdentifier("confirm-" + request.confirmTitle)
             }
         }
         .padding(Space.xl)
@@ -719,7 +730,7 @@ private struct ConfirmationOverlay: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
-        content.overlay {
+        content.accessibilityHidden(request != nil).overlay {
             ZStack(alignment: .bottom) {
                 if let pending = request {
                     Color.black.opacity(0.55)

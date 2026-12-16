@@ -45,6 +45,7 @@ enum FilesConnectors {
 final class FileBrowserController: ObservableObject {
     let target: FilesTarget
     let model: FileBrowserModel
+    let locate: FileBrowserModel.DirectoryLookup?
     let hostKeyPrompter = HostKeyPrompter()
     let credentialPrompter = CredentialPrompter()
     let progress = ConnectProgress()
@@ -52,9 +53,11 @@ final class FileBrowserController: ObservableObject {
 
     /// `handoff`: opened from a live session (its typed secret, its working directory,
     /// whether the host is saved). nil from the hosts list.
-    init(target: FilesTarget, handoff: FilesHandoff? = nil, open: @escaping FilesOpen = FilesConnectors.live,
+    init(target: FilesTarget, handoff: FilesHandoff? = nil, locate: FileBrowserModel.DirectoryLookup? = nil,
+         open: @escaping FilesOpen = FilesConnectors.live,
          credentials: (any CredentialSource)? = nil, knownHosts: KnownHostsStore = .shared) {
         self.target = target
+        self.locate = locate
         let hostKeyPrompter = self.hostKeyPrompter
         let credentialPrompter = self.credentialPrompter
         let progress = self.progress

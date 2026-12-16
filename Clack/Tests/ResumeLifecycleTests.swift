@@ -22,6 +22,7 @@ final class FakeResumableTransport: ResumableTransport, @unchecked Sendable {
     let sessionID: UUID
     /// Thrown by the next suspend (the transport goes on).
     var refuseSuspend = false
+    var beforeSuspend: (@Sendable () async -> Void)?
 
     var sent: Data { lock.withLock { _sent } }
     var closed: Bool { lock.withLock { _closed } }
@@ -46,6 +47,7 @@ final class FakeResumableTransport: ResumableTransport, @unchecked Sendable {
     }
 
     func suspendForResume() async throws -> ResumeTicket {
+        await beforeSuspend?()
         if refuseSuspend { throw FakeResumeError.storeFailed }
         lock.withLock { _suspended = true }
         push(.closed(FakeSuspended()))
@@ -526,6 +528,29 @@ final class ResumeCoordinatorTests: XCTestCase {
         XCTAssertNil(next.sessionToReopenAtLaunch())
         XCTAssertEqual(next.parked.map(\.id), [mosh.sessionID])
         withExtendedLifetime((session, sink)) {}
+    }
+
+    func testTerminatingLetsEachSessionFreezeWithoutWaitingForAnother() async throws {
+        let first = FakeResumableTransport(), second = FakeResumableTransport()
+        let (readyA, signalA) = AsyncStream<Void>.makeStream()
+        let (readyB, signalB) = AsyncStream<Void>.makeStream()
+        defer { signalA.finish(); signalB.finish() }
+        // No timing assumptions or dependency on the entries' dictionary order.
+        // Both must be allowed to begin before either can finish.
+        first.beforeSuspend = {
+            signalA.finish()
+            for await _ in readyB {}
+        }
+        second.beforeSuspend = {
+            signalB.finish()
+            for await _ in readyA {}
+        }
+        let a = try await running(first)
+        let b = try await running(second)
+        coordinator.terminating(timeout: 2)
+        XCTAssertEqual(Set(storage.files.keys), [first.sessionID, second.sessionID])
+        XCTAssertTrue(storage.files.values.allSatisfy { $0.reason == .quit && !$0.autoResume })
+        withExtendedLifetime((a, b)) {}
     }
 
     func testAResumedSessionThatEndsByItselfLeavesNothingStored() async throws {

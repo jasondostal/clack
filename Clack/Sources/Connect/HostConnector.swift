@@ -1,5 +1,6 @@
 import Foundation
 import ClackMosh
+import ClackRex
 import ClackSSH
 import ClackTransport
 
@@ -11,19 +12,24 @@ typealias CarrierConnect = @Sendable (
 ) async throws -> any TerminalTransport
 
 /// One connect function per carrier. The only place in the app that names the
-/// SSH and mosh transport types.
+/// concrete transport types.
 struct CarrierConnectors: Sendable {
     var ssh: CarrierConnect
     var mosh: CarrierConnect
 
-    func connect(for carrier: Carrier) -> CarrierConnect {
+    var rex: @Sendable (@escaping RexSelector) -> CarrierConnect = { _ in
+        { _, _, _, _, _ in throw TransportError.connectFailed("Rex is unavailable.") }
+    }
+
+    func connect(for carrier: Carrier, select: @escaping RexSelector) -> CarrierConnect {
         switch carrier {
         case .ssh: return ssh
         case .mosh: return mosh
+        case .rex: return rex(select)
         }
     }
 
-    // Both reach the server through `SSHJumpHost.current` when the connector set one
+    // All reach the server through `SSHJumpHost.current` when the connector set one
     // (HostConnector.route): their SSH options name none.
     static let live = CarrierConnectors(
         ssh: { host, credential, size, known, validate in
@@ -45,6 +51,12 @@ struct CarrierConnectors: Sendable {
                                              simulatedOneWayDelay: LaunchOptions.moshDelay)
             return try await MoshTransport.connect(host: host, credential: credential, size: size,
                                                    knownHostKey: known, validateHostKey: validate, options: options)
+        },
+        rex: { select in
+            { host, credential, size, known, validate in
+                try await RexTransport.connect(host: host, credential: credential, size: size,
+                                               knownHostKey: known, validateHostKey: validate, select: select)
+            }
         })
 }
 
@@ -130,6 +142,7 @@ final class HostConnector {
     /// The session's forwarded agent (its questions and uses). nil: never forward one
     /// (Files, the demo, quick tests); otherwise only for an SSH host that turned it on.
     var agent: AgentSession?
+    var selectRex: RexSelector = { _ in throw CancellationError() }
 
     /// A secret the user typed that worked, kept in memory so Reconnect doesn't ask
     /// again. Dropped with the session. Readable so a second connection to the same
@@ -167,7 +180,7 @@ final class HostConnector {
     }
 
     func connect(_ host: HostProfile, size: TerminalSize) async throws -> any TerminalTransport {
-        let connect = carriers.connect(for: host.carrier)
+        let connect = carriers.connect(for: host.carrier, select: selectRex)
         return try await route(to: host) { route in
             try await signIn(host, route: route) { credential, known, validate in
                 // Agent forwarding is set for this connect only: the host's own session,

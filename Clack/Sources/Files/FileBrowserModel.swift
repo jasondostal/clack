@@ -61,6 +61,7 @@ struct BrowserNotice: Identifiable, Equatable {
 ///   to a private temporary folder that is removed on `close()`.
 @MainActor
 final class FileBrowserModel: ObservableObject {
+    typealias DirectoryLookup = @Sendable () async -> String?
     typealias Connect = @MainActor () async throws -> any RemoteFileSystem
 
     enum Phase: Equatable {
@@ -144,11 +145,15 @@ final class FileBrowserModel: ObservableObject {
     // MARK: Connection
 
     /// Connects and lists the login directory (or `path`, after a reconnect).
-    func start() async {
+    func start(locate: DirectoryLookup? = nil) async {
         guard !closed else { return }
         phase = .connecting
         do {
+            // While SFTP connects, a live terminal may be able to tell us
+            // its current directory. Reconnects keep the folder being browsed.
+            async let current = locate?()
             let fs = try await connect()
+            let initialPath = await current ?? startPath
             guard !closed else {
                 await fs.close()
                 return
@@ -156,7 +161,7 @@ final class FileBrowserModel: ObservableObject {
             fileSystem = fs
             phase = .ready
             var fallback: String?
-            if path == nil, let preferred = startPath {
+            if path == nil, let preferred = initialPath {
                 startPath = nil
                 await load(preferred, isNavigation: true)
                 if path != nil { return }

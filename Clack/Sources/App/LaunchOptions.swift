@@ -31,7 +31,7 @@ import Foundation
 ///
 ///     -debugSampleHosts YES       add example hosts (and example trusted host keys)
 ///                                 if the lists are empty
-///     -debugSeedHost name,hostname,port,user[,ssh|mosh][;name,...]
+///     -debugSeedHost name,hostname,port,user[,ssh|mosh|rex][;name,...]
 ///                                 save a key-auth host (several: ";" between them,
 ///                                 all with the same key); key text comes from the
 ///                                 CLACK_DEBUG_KEY environment variable (pass it

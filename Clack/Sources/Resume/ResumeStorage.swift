@@ -246,7 +246,14 @@ final class SuspendedSessionIndex: @unchecked Sendable {
                     unreadable.append(id)
                 }
             }
-            return (records.sorted { $0.suspendedAt > $1.suspendedAt }, unreadable)
+            // All the sessions parked on quit share one timestamp. Keep their
+            // cards in tab order regardless of which write finished first.
+            records.sort { a, b in
+                if a.suspendedAt != b.suspendedAt { return a.suspendedAt > b.suspendedAt }
+                let x = a.order ?? .max, y = b.order ?? .max
+                return x == y ? a.id.uuidString < b.id.uuidString : x < y
+            }
+            return (records, unreadable)
         }
     }
 
